@@ -45,10 +45,10 @@ const (
 	envToken  = "SOULINK_TOKEN"
 )
 
-func main() {
+func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "soulink [target]",
-		Short:   "Share local web services through a soulink hub",
+		Short:   "Share local web services through Soulink Tunnel",
 		Version: version,
 		// 运行期错误（如 Ctrl+C、认证失败）不属于用法错误，不打印 Usage；
 		// 错误信息由 main 统一输出一次
@@ -69,7 +69,16 @@ func main() {
 	}
 
 	root.AddCommand(httpCmd, newConfigCmd(), newCompletionCmd())
-	if err := root.Execute(); err != nil {
+	// 新命令使用独立的 flag 变量，保留 soulink <target> 和 soulink http。
+	tunnel := &cobra.Command{Use: "tunnel", Short: "Manage tunnels"}
+	tunnelHTTP, _ := newHTTPCmd(tunnel)
+	tunnel.AddCommand(tunnelHTTP)
+	root.AddCommand(tunnel)
+	return root
+}
+
+func main() {
+	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -125,3 +125,16 @@ func TestMaskToken(t *testing.T) {
 		t.Errorf("maskToken(short) = %q", got)
 	}
 }
+
+func TestHTTPCommandPaths(t *testing.T) {
+	for _, path := range [][]string{{}, {"http"}, {"tunnel", "http"}} {
+		root := newRootCmd()
+		cmd, args, err := root.Find(append(path, "3000"))
+		if err != nil || cmd == nil || cmd.RunE == nil || len(args) != 1 || args[0] != "3000" {
+			t.Fatalf("resolve %v: %v %v", path, args, err)
+		}
+		if cmd.Flags().Lookup("server") == nil || cmd.Flags().Lookup("rewrite-host") == nil {
+			t.Fatalf("missing HTTP flags for %v", path)
+		}
+	}
+}

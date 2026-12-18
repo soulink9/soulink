@@ -1,11 +1,13 @@
-# soulink
+# Soulink CLI
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-soulink 客户端：一条命令把本地 Web 服务（含 WebSocket）分享出去。
+Soulink 命令行客户端（原 Local）：一条命令把本地 Web 服务（含 WebSocket）分享出去。
 单二进制、无依赖，支持 linux / darwin / windows（amd64、arm64）。
 
 官网：<https://www.soulink.cam>（[English](https://www.soulink.cam/en/)）
+
+支持 `soulink tunnel http 3000`，原有 `soulink 3000` 和 `soulink http 3000` 保持兼容。命令名、公开 Go 模块和 npm 安装包名保持不变。
 
 ## 安装
 
