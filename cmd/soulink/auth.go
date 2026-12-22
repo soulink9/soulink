@@ -14,6 +14,7 @@ import (
 const (
 	envAuthIssuer   = "SOULINK_AUTH_ISSUER"
 	envAuthClientID = "SOULINK_AUTH_CLIENT_ID"
+	envAuthServer   = "SOULINK_AUTH_SERVER"
 )
 
 // newAuthCmd 构建 auth 命令族：login / status / logout。
@@ -37,6 +38,7 @@ func newLoginAliasCmd() *cobra.Command {
 func newAuthLoginCmd() *cobra.Command {
 	var noBrowser bool
 	var clientID string
+	var server string
 	cmd := &cobra.Command{
 		Use:   "login [issuer]",
 		Short: "Log in once to Soulink (browser authorization + PKCE)",
@@ -44,7 +46,10 @@ func newAuthLoginCmd() *cobra.Command {
 第一方服务（Tunnel / Cloud / Mesh）。令牌保存在 ~/.soulink/auth.yaml（0600），
 后续自动用 refresh token 续期，无需重复登录。
 
-可用环境变量：SOULINK_AUTH_ISSUER、SOULINK_AUTH_CLIENT_ID。`,
+登录成功后记录账号 sub、refresh token 更新时间/过期时间，以及本次登录对应的服务入口；
+后续 soulink http 未显式指定 --server 时优先使用该服务入口。
+
+可用环境变量：SOULINK_AUTH_ISSUER、SOULINK_AUTH_CLIENT_ID、SOULINK_AUTH_SERVER。`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			issuer := auth.DefaultIssuer
@@ -60,7 +65,10 @@ func newAuthLoginCmd() *cobra.Command {
 			if clientID == "" {
 				clientID = auth.DefaultClientID
 			}
-			sess, err := auth.Login(cmd.Context(), issuer, clientID, noBrowser, cmd.OutOrStdout())
+			if server == "" {
+				server = os.Getenv(envAuthServer)
+			}
+			sess, err := auth.Login(cmd.Context(), issuer, clientID, server, noBrowser, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}
@@ -68,15 +76,21 @@ func newAuthLoginCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "\n已登录 %s\n", sess.Issuer)
 			fmt.Fprintf(out, "  账号  %s\n", sess.Account())
-			fmt.Fprintf(out, "  凭据  %s（access 有效至 %s）\n", p, sess.ExpiresAt.Local().Format("2006-01-02 15:04:05"))
-			if sess.RefreshToken != "" {
-				fmt.Fprintln(out, "  续期  已保存 refresh token，过期前自动刷新")
+			if sess.Subject != "" {
+				fmt.Fprintf(out, "  sub   %s\n", sess.Subject)
 			}
+			if srv := sess.ServiceServer(); srv != "" {
+				fmt.Fprintf(out, "  服务  %s\n", srv)
+			}
+			fmt.Fprintf(out, "  凭据  %s\n", p)
+			fmt.Fprintf(out, "  access  有效至 %s\n", formatAuthTime(sess.ExpiresAt))
+			fmt.Fprintf(out, "  refresh %s\n", refreshSummary(sess))
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the login URL without opening the browser")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "OIDC client id (default: env/config, else soulink-cli)")
+	cmd.Flags().StringVar(&server, "server", "", "service base URL to record (default: env SOULINK_AUTH_SERVER, else derived from issuer)")
 	return cmd
 }
 
@@ -102,13 +116,15 @@ func newAuthStatusCmd() *cobra.Command {
 			}
 			fmt.Fprintf(out, "已登录 %s\n", s.Issuer)
 			fmt.Fprintf(out, "  账号  %s\n", s.Account())
-			fmt.Fprintf(out, "  凭据  %s\n", p)
-			fmt.Fprintf(out, "  access  %s（%s）\n", state, s.ExpiresAt.Local().Format("2006-01-02 15:04:05"))
-			if s.RefreshToken != "" {
-				fmt.Fprintln(out, "  续期  已保存 refresh token")
-			} else {
-				fmt.Fprintln(out, "  续期  无 refresh token（过期后需重新登录）")
+			if s.Subject != "" {
+				fmt.Fprintf(out, "  sub   %s\n", s.Subject)
 			}
+			if srv := s.ServiceServer(); srv != "" {
+				fmt.Fprintf(out, "  服务  %s\n", srv)
+			}
+			fmt.Fprintf(out, "  凭据  %s\n", p)
+			fmt.Fprintf(out, "  access  %s（%s）\n", state, formatAuthTime(s.ExpiresAt))
+			fmt.Fprintf(out, "  refresh %s\n", refreshSummary(s))
 			return nil
 		},
 	}
@@ -141,4 +157,28 @@ func newAuthLogoutCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func formatAuthTime(t time.Time) string {
+	return t.Local().Format("2006-01-02 15:04:05")
+}
+
+// refreshSummary 描述 refresh token 的过期/更新时间，供 login 与 status 共用。
+func refreshSummary(s *auth.Session) string {
+	if s.RefreshToken == "" {
+		return "未保存（过期后需重新登录）"
+	}
+	var expiry string
+	switch {
+	case s.RefreshExpiresAt.IsZero():
+		expiry = "已保存（过期时间未知）"
+	case !time.Now().Before(s.RefreshExpiresAt):
+		expiry = "已过期（" + formatAuthTime(s.RefreshExpiresAt) + "，需重新 soulink auth login）"
+	default:
+		expiry = "有效至 " + formatAuthTime(s.RefreshExpiresAt)
+	}
+	if !s.RefreshUpdatedAt.IsZero() {
+		expiry += "，更新于 " + formatAuthTime(s.RefreshUpdatedAt)
+	}
+	return expiry
 }

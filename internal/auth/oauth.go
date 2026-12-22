@@ -31,18 +31,20 @@ type discovery struct {
 }
 
 type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	IDToken      string `json:"id_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
+	AccessToken      string `json:"access_token"`
+	IDToken          string `json:"id_token"`
+	RefreshToken     string `json:"refresh_token"`
+	TokenType        string `json:"token_type"`
+	ExpiresIn        int64  `json:"expires_in"`
+	RefreshExpiresIn int64  `json:"refresh_expires_in"`
+	Scope            string `json:"scope"`
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
 // Login 通过浏览器授权码 + PKCE（本机回环回调）向 issuer 登录，保存并返回会话。
-func Login(ctx context.Context, issuer, clientID string, noBrowser bool, out io.Writer) (*Session, error) {
+// server 是登录后记录的默认服务入口；为空时由 issuer（auth.X → tunnel.X）推导。
+func Login(ctx context.Context, issuer, clientID, server string, noBrowser bool, out io.Writer) (*Session, error) {
 	issuer = normalizeIssuer(issuer)
 	if clientID == "" {
 		clientID = DefaultClientID
@@ -135,9 +137,14 @@ func Login(ctx context.Context, issuer, clientID string, noBrowser bool, out io.
 		return nil, err
 	}
 	now := time.Now()
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	if server == "" {
+		server = DeriveServiceServer(issuer)
+	}
 	sess := &Session{
 		Issuer:             issuer,
 		ClientID:           clientID,
+		Server:             server,
 		AccessToken:        tr.AccessToken,
 		RefreshToken:       tr.RefreshToken,
 		IDToken:            tr.IDToken,
@@ -146,6 +153,10 @@ func Login(ctx context.Context, issuer, clientID string, noBrowser bool, out io.
 		RevocationEndpoint: d.RevocationEndpoint,
 		ExpiresAt:          expiryOf(tr, now),
 		UpdatedAt:          now,
+	}
+	if tr.RefreshToken != "" {
+		sess.RefreshUpdatedAt = now
+		sess.RefreshExpiresAt = refreshExpiryOf(tr, now)
 	}
 	applyClaims(sess)
 	if sess.AccessToken == "" {
@@ -220,6 +231,8 @@ func Refresh(ctx context.Context, s *Session) error {
 	s.AccessToken = res.AccessToken
 	if res.RefreshToken != "" {
 		s.RefreshToken = res.RefreshToken
+		s.RefreshUpdatedAt = now
+		s.RefreshExpiresAt = refreshExpiryOf(res, now)
 	}
 	if res.IDToken != "" {
 		s.IDToken = res.IDToken
@@ -354,6 +367,20 @@ func deriveRefreshEndpoint(issuer, tokenEndpoint string) string {
 		return tokenEndpoint[:i] + "/refresh_token"
 	}
 	return strings.TrimRight(issuer, "/") + "/api/login/oauth/refresh_token"
+}
+
+// refreshExpiryOf 优先读响应的 refresh_expires_in，其次读 refresh token JWT 的 exp；
+// 都缺失时返回零值，由展示层提示未知。
+func refreshExpiryOf(tr *tokenResponse, now time.Time) time.Time {
+	if tr.RefreshExpiresIn > 0 {
+		return now.Add(time.Duration(tr.RefreshExpiresIn) * time.Second)
+	}
+	if c := tokenClaims(tr.RefreshToken); c != nil {
+		if exp, ok := c["exp"].(float64); ok && exp > 0 {
+			return time.Unix(int64(exp), 0)
+		}
+	}
+	return time.Time{}
 }
 
 func expiryOf(tr *tokenResponse, now time.Time) time.Time {

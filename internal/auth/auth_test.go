@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -59,10 +60,11 @@ func TestRefreshRotationAndAccessToken(t *testing.T) {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"access_token":  "access-" + string(rune('0'+n)),
-			"refresh_token": "refresh-" + string(rune('0'+n)),
-			"id_token":      "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFAYi5jIn0.",
-			"expires_in":    3600,
+			"access_token":       "access-" + string(rune('0'+n)),
+			"refresh_token":      "refresh-" + string(rune('0'+n)),
+			"id_token":           "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFAYi5jIn0.",
+			"expires_in":         3600,
+			"refresh_expires_in": 720 * 3600,
 		})
 	}))
 	defer srv.Close()
@@ -79,10 +81,18 @@ func TestRefreshRotationAndAccessToken(t *testing.T) {
 	if err != nil || tok != "access-1" {
 		t.Fatalf("AccessToken = %q, err=%v", tok, err)
 	}
-	// 已保存轮换后的 refresh token
+	// 已保存轮换后的 refresh token 与元数据
 	cur, _ := LoadCurrent()
 	if cur.RefreshToken != "refresh-1" || cur.Email != "a@b.c" || cur.Subject != "user-1" {
 		t.Fatalf("rotated session not saved: %+v", cur)
+	}
+	if cur.RefreshUpdatedAt.IsZero() || time.Until(cur.RefreshExpiresAt) < 719*time.Hour {
+		t.Fatalf("refresh metadata not updated: updated=%v expires=%v", cur.RefreshUpdatedAt, cur.RefreshExpiresAt)
+	}
+	pf, _ := Path()
+	raw, _ := os.ReadFile(pf)
+	if !strings.Contains(string(raw), "sub: user-1") || strings.Contains(string(raw), "subject:") {
+		t.Fatalf("auth.yaml should persist sub key: %s", raw)
 	}
 	// 未过期不再刷新
 	if tok, err := AccessToken(context.Background(), false); err != nil || tok != "access-1" {
@@ -143,7 +153,7 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 			idTok := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{"sub": "sub-1", "email": "User@Example.org"}) + "."
 			json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "access-xyz", "refresh_token": "refresh-xyz", "id_token": idTok,
-				"token_type": "Bearer", "expires_in": 3600,
+				"token_type": "Bearer", "expires_in": 3600, "refresh_expires_in": 720 * 3600,
 			})
 		default:
 			w.WriteHeader(404)
@@ -155,7 +165,7 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	out := &syncBuffer{}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Login(context.Background(), issuer, "soulink-cli", true, out)
+		_, err := Login(context.Background(), issuer, "soulink-cli", "", true, out)
 		done <- err
 	}()
 	var loginURL string
@@ -201,6 +211,9 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	if s.AccessToken != "access-xyz" || s.RefreshToken != "refresh-xyz" || s.Email != "user@example.org" || s.Subject != "sub-1" {
 		t.Fatalf("unexpected session: %+v", s)
 	}
+	if s.RefreshUpdatedAt.IsZero() || time.Until(s.RefreshExpiresAt) < 719*time.Hour {
+		t.Fatalf("refresh metadata missing: updated=%v expires=%v", s.RefreshUpdatedAt, s.RefreshExpiresAt)
+	}
 	if seenVerifier == "" || pkceChallenge(seenVerifier) != seenChallenge {
 		t.Fatalf("code_verifier mismatch")
 	}
@@ -230,4 +243,65 @@ func base64URLEncode(data []byte) string {
 		}
 	}
 	return out.String()
+}
+
+func TestClearSessionRemovesEmptyFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := SaveSession(&Session{Issuer: DefaultIssuer, ClientID: DefaultClientID, AccessToken: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := Path()
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearSession(DefaultIssuer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatalf("auth.yaml should be removed after last logout, stat err=%v", err)
+	}
+	s, err := LoadCurrent()
+	if err != nil || s != nil {
+		t.Fatalf("LoadCurrent after clear = %+v, %v", s, err)
+	}
+}
+
+func TestLegacySubjectAndDerivedServiceServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, _ := Path()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("current: https://auth.soulink.cam\nsessions:\n  https://auth.soulink.cam:\n    issuer: https://auth.soulink.cam\n    subject: legacy-sub\n    access_token: a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := LoadCurrent()
+	if err != nil || s == nil || s.Subject != "legacy-sub" {
+		t.Fatalf("legacy subject not loaded: %+v, %v", s, err)
+	}
+	if got := s.ServiceServer(); got != "https://tunnel.soulink.cam" {
+		t.Fatalf("ServiceServer = %q", got)
+	}
+	for _, tc := range []struct{ issuer, want string }{
+		{"https://auth.soulink.cam", "https://tunnel.soulink.cam"},
+		{"https://auth.overseas.example.com/", "https://tunnel.overseas.example.com"},
+		{"http://127.0.0.1:8080", ""},
+	} {
+		if got := DeriveServiceServer(tc.issuer); got != tc.want {
+			t.Errorf("DeriveServiceServer(%q) = %q, want %q", tc.issuer, got, tc.want)
+		}
+	}
+	s.Server = "https://custom.example.com"
+	if got := s.ServiceServer(); got != "https://custom.example.com" {
+		t.Fatalf("recorded server should win, got %q", got)
+	}
+}
+
+func TestRefreshExpiryFallsBackToJWTClaim(t *testing.T) {
+	exp := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	tok := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{"exp": exp.Unix()}) + "."
+	got := refreshExpiryOf(&tokenResponse{RefreshToken: tok}, time.Now())
+	if !got.Equal(exp) {
+		t.Fatalf("refreshExpiryOf = %v, want %v", got, exp)
+	}
 }

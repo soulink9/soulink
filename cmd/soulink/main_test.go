@@ -195,3 +195,35 @@ func TestAuthCommandsRegistered(t *testing.T) {
 		t.Fatalf("expected exactly one auth command, got %d", n)
 	}
 }
+
+// TestResolveDefaultsOIDCUsesTunnelServer 校验已登录 OIDC 且未指定 server 时，
+// 默认采用登录会话的服务入口（官方部署 auth.soulink.cam → tunnel.soulink.cam），
+// 不被配置文件中仅有的旧 token 抢占。
+func TestResolveDefaultsOIDCUsesTunnelServer(t *testing.T) {
+	isolateEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := config.Save(&config.Config{Token: "old-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.SaveSession(&auth.Session{Issuer: auth.DefaultIssuer, ClientID: auth.DefaultClientID, AccessToken: "oidc-token"}); err != nil {
+		t.Fatal(err)
+	}
+	opts := client.Options{}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Server != "https://tunnel.soulink.cam" {
+		t.Fatalf("Server = %q, want tunnel default", opts.Server)
+	}
+	if opts.Token != "" || opts.TokenSource == nil {
+		t.Fatalf("should use OIDC session, got token=%q source=%v", opts.Token, opts.TokenSource != nil)
+	}
+	// 显式 --server 仍然优先
+	opts = client.Options{Server: "https://custom.example.com"}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Server != "https://custom.example.com" {
+		t.Fatalf("explicit Server overwritten: %q", opts.Server)
+	}
+}

@@ -104,6 +104,8 @@ func resolveOne(flagVal, envName, fileVal, defVal string) (value, source string)
 }
 
 // resolveDefaults 补齐运行参数（flag > env > 配置文件 > 内置默认）；
+// 未显式指定 server 时：已登录 OIDC 使用会话记录的服务入口（默认 auth.X → tunnel.X），
+// 未登录沿用内置 defaultServer（兼容旧 hub/guest）。
 // 凭据优先级：--token / SOULINK_TOKEN > 与当前 server 匹配的 config token >
 // 已保存的 OIDC 登录会话（soulink auth login）> config token > guest 公开 token。
 // 配置文件损坏属显式错误，不得静默回落。
@@ -112,7 +114,24 @@ func resolveDefaults(opts *client.Options) error {
 	if err != nil {
 		return err
 	}
-	opts.Server, _ = resolveOne(opts.Server, envServer, cfg.Server, defaultServer)
+	var sess *auth.Session
+	loadedSession := false
+	defServer := defaultServer
+	if opts.Server == "" && os.Getenv(envServer) == "" && cfg.Server == "" {
+		sess, err = auth.LoadCurrent()
+		if err != nil {
+			return err
+		}
+		loadedSession = true
+		if sess != nil {
+			if srv := sess.ServiceServer(); srv != "" {
+				defServer = srv
+			} else if srv := auth.DeriveServiceServer(auth.DefaultIssuer); srv != "" {
+				defServer = srv
+			}
+		}
+	}
+	opts.Server, _ = resolveOne(opts.Server, envServer, cfg.Server, defServer)
 	if opts.Token != "" {
 		return nil
 	}
@@ -126,9 +145,11 @@ func resolveDefaults(opts *client.Options) error {
 		opts.Token = cfg.Token
 		return nil
 	}
-	sess, err := auth.LoadCurrent()
-	if err != nil {
-		return err
+	if !loadedSession {
+		sess, err = auth.LoadCurrent()
+		if err != nil {
+			return err
+		}
 	}
 	if sess != nil {
 		opts.TokenSource = auth.TokenSource

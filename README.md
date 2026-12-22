@@ -52,8 +52,8 @@ make dist    # 六平台归档 + checksums → dist/
 ```bash
 # 1. 登录（推荐）：浏览器一次授权，访问所有第一方服务，令牌自动续期
 soulink auth login        # 等价于 `soulink login`；默认 https://auth.soulink.cam
-soulink auth status       # 查看当前登录账号与令牌有效期
-soulink auth logout       # 撤销 refresh token 并清除本地凭据
+soulink auth status       # 查看当前账号、sub、access/refresh 有效期与更新时间
+soulink auth logout       # 撤销 refresh token 并删除本地凭据文件
 
 # 传统方式（兼容旧 hub / CI）：配置 server 与长期 token
 soulink config set server https://hub.soulink.cam   # 官方部署可省略（内置默认）
@@ -80,12 +80,18 @@ soulink http 3000 --rewrite-host
 参数优先级：`--server` / `--token` 命令行 > `SOULINK_SERVER` / `SOULINK_TOKEN` 环境变量
 （适合 CI/容器）> 与当前 server 匹配的 `~/.soulink/config.yaml` 中的 token > 已保存的
 OIDC 登录会话（`soulink auth login`，令牌存于权限 0600 的 `~/.soulink/auth.yaml`）> 配置文件
-token > 内置默认（server 缺省为 `https://hub.soulink.cam`；无任何凭据时走 guest 通道）。
+token > 内置默认（无任何凭据时走 guest 通道，server 沿用内置 `https://hub.soulink.cam`）。
+已登录 OIDC 且未通过 `--server` / `SOULINK_SERVER` / 配置文件显式指定 server 时，默认使用
+登录时记录的服务入口（由 issuer 推导：`https://auth.soulink.cam` → `https://tunnel.soulink.cam`）。
 `--insecure` 可跳过 hub 自签证书校验。
 
 `auth login` 走 OAuth2 授权码 + PKCE（本机回环 `127.0.0.1:53682`），登录对象是平台
 Casdoor issuer；同一 access token 可用于 Tunnel、Cloud、Mesh 等第一方服务，不需要按服务
-重复登录。无浏览器环境可用 `soulink auth login --no-browser` 打印授权链接自行完成。
+重复登录。登录会话记录账号 `sub`（后续服务以 `sub` 识别身份）、服务入口，以及 access 与
+refresh token 的过期/更新时间；`auth status` 会显示这些信息。多部署实例（如海外区）可用
+`--server <tunnel入口>`（或 `SOULINK_AUTH_SERVER`）记录该实例的服务入口，或使用
+`https://auth.<域名>` 命名的 issuer 自动推导 `https://tunnel.<域名>`。
+无浏览器环境可用 `soulink auth login --no-browser` 打印授权链接自行完成。
 如登录过期或凭据被吊销，重新执行 `soulink auth login` 即可。
 
 shell 自动补全：`soulink completion bash|zsh|fish|powershell`（按命令输出的说明安装）。

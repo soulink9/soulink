@@ -4,6 +4,7 @@ package auth
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,9 @@ const (
 type Session struct {
 	Issuer             string    `yaml:"issuer"`
 	ClientID           string    `yaml:"client_id"`
-	Subject            string    `yaml:"subject,omitempty"`
+	Subject            string    `yaml:"sub,omitempty"`
 	Email              string    `yaml:"email,omitempty"`
+	Server             string    `yaml:"server,omitempty"`
 	AccessToken        string    `yaml:"access_token"`
 	RefreshToken       string    `yaml:"refresh_token,omitempty"`
 	IDToken            string    `yaml:"id_token,omitempty"`
@@ -36,9 +38,28 @@ type Session struct {
 	RevocationEndpoint string    `yaml:"revocation_endpoint,omitempty"`
 	ExpiresAt          time.Time `yaml:"expires_at"`
 	UpdatedAt          time.Time `yaml:"updated_at"`
+	RefreshUpdatedAt   time.Time `yaml:"refresh_updated_at,omitempty"`
+	RefreshExpiresAt   time.Time `yaml:"refresh_expires_at,omitempty"`
 }
 
-// Account 返回用于展示的账号标识（优先邮箱，其次 subject）。
+// UnmarshalYAML 兼容早期把 subject 写为 subject 键的会话文件，新文件统一写 sub。
+func (s *Session) UnmarshalYAML(n *yaml.Node) error {
+	type sessionAlias Session
+	var aux struct {
+		sessionAlias `yaml:",inline"`
+		LegacySub    string `yaml:"subject"`
+	}
+	if err := n.Decode(&aux); err != nil {
+		return err
+	}
+	*s = Session(aux.sessionAlias)
+	if s.Subject == "" {
+		s.Subject = aux.LegacySub
+	}
+	return nil
+}
+
+// Account 返回用于展示的账号标识（优先邮箱，其次 sub）。
 func (s *Session) Account() string {
 	if s.Email != "" {
 		return s.Email
@@ -47,6 +68,36 @@ func (s *Session) Account() string {
 		return s.Subject
 	}
 	return "unknown"
+}
+
+// ServiceServer 返回该会话对应的服务入口：优先登录时记录的 server，
+// 否则按 issuer 的 auth.<域名> → tunnel.<域名> 约定推导；无法推导时返回空。
+func (s *Session) ServiceServer() string {
+	if s == nil {
+		return ""
+	}
+	if s.Server != "" {
+		return s.Server
+	}
+	return DeriveServiceServer(s.Issuer)
+}
+
+// DeriveServiceServer 从身份服务 issuer 推导同部署的服务入口（auth.X → tunnel.X）。
+// 非 auth.<域名> 形式的 issuer 返回空，由调用方用显式 --server 或内置默认兜底。
+func DeriveServiceServer(issuer string) string {
+	u, err := url.Parse(strings.TrimSpace(issuer))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	host := u.Hostname()
+	if !strings.HasPrefix(strings.ToLower(host), "auth.") {
+		return ""
+	}
+	out := "tunnel." + host[len("auth."):]
+	if u.Port() != "" {
+		out += ":" + u.Port()
+	}
+	return u.Scheme + "://" + out
 }
 
 type fileData struct {
@@ -165,6 +216,16 @@ func ClearSession(issuer string) error {
 		delete(f.Sessions, issuer)
 		if normalizeIssuer(f.Current) == issuer {
 			f.Current = ""
+		}
+		if len(f.Sessions) == 0 {
+			p, err := Path()
+			if err != nil {
+				return err
+			}
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return nil
 		}
 		return saveFile(f)
 	})
