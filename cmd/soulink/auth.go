@@ -142,6 +142,10 @@ func newAuthLogoutCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if s == nil {
+				// 清理旧版本遗留的空 {} 文件；无会话时 ClearSession 会直接删除 auth.yaml
+				if err := auth.ClearSession(auth.DefaultIssuer); err != nil {
+					return err
+				}
 				fmt.Fprintln(out, "当前未登录")
 				return nil
 			}
