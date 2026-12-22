@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -46,8 +47,9 @@ func newAuthLoginCmd() *cobra.Command {
 第一方服务（Tunnel / Cloud / Mesh）。令牌保存在 ~/.soulink/auth.yaml（0600），
 后续自动用 refresh token 续期，无需重复登录。
 
-登录成功后记录账号 sub、refresh token 更新时间/过期时间，以及本次登录对应的服务入口；
-后续 soulink http 未显式指定 --server 时优先使用该服务入口。
+登录成功后记录账号的用户名（name，如 jason）、sub（Casdoor 用户唯一 ID）、refresh token
+更新时间/过期时间，以及本次登录对应的 Tunnel 入口（server_tunnel）；后续 soulink http 未显式
+指定 --server 时优先使用该入口。
 
 可用环境变量：SOULINK_AUTH_ISSUER、SOULINK_AUTH_CLIENT_ID、SOULINK_AUTH_SERVER。`,
 		Args: cobra.MaximumNArgs(1),
@@ -75,12 +77,9 @@ func newAuthLoginCmd() *cobra.Command {
 			p, _ := auth.Path()
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "\n已登录 %s\n", sess.Issuer)
-			fmt.Fprintf(out, "  账号  %s\n", sess.Account())
-			if sess.Subject != "" {
-				fmt.Fprintf(out, "  sub   %s\n", sess.Subject)
-			}
-			if srv := sess.ServiceServer(); srv != "" {
-				fmt.Fprintf(out, "  服务  %s\n", srv)
+			writeAccountLines(out, sess)
+			if srv := sess.TunnelServer(); srv != "" {
+				fmt.Fprintf(out, "  tunnel  %s\n", srv)
 			}
 			fmt.Fprintf(out, "  凭据  %s\n", p)
 			fmt.Fprintf(out, "  access  有效至 %s\n", formatAuthTime(sess.ExpiresAt))
@@ -90,7 +89,7 @@ func newAuthLoginCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the login URL without opening the browser")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "OIDC client id (default: env/config, else soulink-cli)")
-	cmd.Flags().StringVar(&server, "server", "", "service base URL to record (default: env SOULINK_AUTH_SERVER, else derived from issuer)")
+	cmd.Flags().StringVar(&server, "server", "", "tunnel base URL to record as server_tunnel (default: env SOULINK_AUTH_SERVER, else derived from issuer)")
 	return cmd
 }
 
@@ -115,12 +114,9 @@ func newAuthStatusCmd() *cobra.Command {
 				state = "已过期，下次使用时自动刷新"
 			}
 			fmt.Fprintf(out, "已登录 %s\n", s.Issuer)
-			fmt.Fprintf(out, "  账号  %s\n", s.Account())
-			if s.Subject != "" {
-				fmt.Fprintf(out, "  sub   %s\n", s.Subject)
-			}
-			if srv := s.ServiceServer(); srv != "" {
-				fmt.Fprintf(out, "  服务  %s\n", srv)
+			writeAccountLines(out, s)
+			if srv := s.TunnelServer(); srv != "" {
+				fmt.Fprintf(out, "  tunnel  %s\n", srv)
 			}
 			fmt.Fprintf(out, "  凭据  %s\n", p)
 			fmt.Fprintf(out, "  access  %s（%s）\n", state, formatAuthTime(s.ExpiresAt))
@@ -160,6 +156,17 @@ func newAuthLogoutCmd() *cobra.Command {
 			fmt.Fprintf(out, "已退出登录：%s\n", s.Issuer)
 			return nil
 		},
+	}
+}
+
+// writeAccountLines 展示账号用户名（name）、邮箱与 Casdoor sub（UUID）。
+func writeAccountLines(out io.Writer, s *auth.Session) {
+	fmt.Fprintf(out, "  账号  %s\n", s.Account())
+	if s.Email != "" && s.Email != s.Account() {
+		fmt.Fprintf(out, "  邮箱  %s\n", s.Email)
+	}
+	if s.Subject != "" {
+		fmt.Fprintf(out, "  sub   %s\n", s.Subject)
 	}
 }
 

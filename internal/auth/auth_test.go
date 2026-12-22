@@ -62,7 +62,7 @@ func TestRefreshRotationAndAccessToken(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"access_token":       "access-" + string(rune('0'+n)),
 			"refresh_token":      "refresh-" + string(rune('0'+n)),
-			"id_token":           "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFAYi5jIn0.",
+			"id_token":           "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEiLCJwcmVmZXJyZWRfdXNlcm5hbWUiOiJqYXNvbiIsImVtYWlsIjoiYUBiLmMifQ.",
 			"expires_in":         3600,
 			"refresh_expires_in": 720 * 3600,
 		})
@@ -83,16 +83,19 @@ func TestRefreshRotationAndAccessToken(t *testing.T) {
 	}
 	// 已保存轮换后的 refresh token 与元数据
 	cur, _ := LoadCurrent()
-	if cur.RefreshToken != "refresh-1" || cur.Email != "a@b.c" || cur.Subject != "user-1" {
+	if cur.RefreshToken != "refresh-1" || cur.Email != "a@b.c" || cur.Subject != "user-1" || cur.Name != "jason" {
 		t.Fatalf("rotated session not saved: %+v", cur)
+	}
+	if cur.Account() != "jason" {
+		t.Fatalf("Account = %q, want jason", cur.Account())
 	}
 	if cur.RefreshUpdatedAt.IsZero() || time.Until(cur.RefreshExpiresAt) < 719*time.Hour {
 		t.Fatalf("refresh metadata not updated: updated=%v expires=%v", cur.RefreshUpdatedAt, cur.RefreshExpiresAt)
 	}
 	pf, _ := Path()
 	raw, _ := os.ReadFile(pf)
-	if !strings.Contains(string(raw), "sub: user-1") || strings.Contains(string(raw), "subject:") {
-		t.Fatalf("auth.yaml should persist sub key: %s", raw)
+	if !strings.Contains(string(raw), "sub: user-1") || !strings.Contains(string(raw), "name: jason") || strings.Contains(string(raw), "subject:") {
+		t.Fatalf("auth.yaml should persist sub and name keys: %s", raw)
 	}
 	// 未过期不再刷新
 	if tok, err := AccessToken(context.Background(), false); err != nil || tok != "access-1" {
@@ -150,7 +153,7 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "pkce mismatch"})
 				return
 			}
-			idTok := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{"sub": "sub-1", "email": "User@Example.org"}) + "."
+			idTok := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{"sub": "sub-1", "name": "jason", "email": "User@Example.org"}) + "."
 			json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "access-xyz", "refresh_token": "refresh-xyz", "id_token": idTok,
 				"token_type": "Bearer", "expires_in": 3600, "refresh_expires_in": 720 * 3600,
@@ -165,7 +168,7 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	out := &syncBuffer{}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Login(context.Background(), issuer, "soulink-cli", "", true, out)
+		_, err := Login(context.Background(), issuer, "soulink-cli", "https://tunnel.soulink.cam/", true, out)
 		done <- err
 	}()
 	var loginURL string
@@ -208,8 +211,13 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("LoadCurrent: %+v, %v", s, err)
 	}
-	if s.AccessToken != "access-xyz" || s.RefreshToken != "refresh-xyz" || s.Email != "user@example.org" || s.Subject != "sub-1" {
+	if s.AccessToken != "access-xyz" || s.RefreshToken != "refresh-xyz" || s.Email != "user@example.org" || s.Subject != "sub-1" || s.Name != "jason" || s.ServerTunnel != "https://tunnel.soulink.cam" {
 		t.Fatalf("unexpected session: %+v", s)
+	}
+	p, _ := Path()
+	raw, _ := os.ReadFile(p)
+	if !strings.Contains(string(raw), "server_tunnel: https://tunnel.soulink.cam") || !strings.Contains(string(raw), "name: jason") {
+		t.Fatalf("auth.yaml fields wrong: %s", raw)
 	}
 	if s.RefreshUpdatedAt.IsZero() || time.Until(s.RefreshExpiresAt) < 719*time.Hour {
 		t.Fatalf("refresh metadata missing: updated=%v expires=%v", s.RefreshUpdatedAt, s.RefreshExpiresAt)
@@ -219,6 +227,19 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	}
 	if s.RefreshEndpoint != issuer+"/refresh_token" && !strings.HasSuffix(s.RefreshEndpoint, "/refresh_token") {
 		t.Fatalf("refresh endpoint = %q", s.RefreshEndpoint)
+	}
+}
+
+func TestLoginPersistsNameAndTunnelServer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := &Session{Issuer: "https://auth.soulink.cam", ClientID: "soulink-cli", AccessToken: "access-xyz", Name: "jason", ServerTunnel: "https://tunnel.soulink.cam"}
+	if err := SaveSession(s); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := Path()
+	raw, _ := os.ReadFile(p)
+	if !strings.Contains(string(raw), "name: jason") || !strings.Contains(string(raw), "server_tunnel: https://tunnel.soulink.cam") || strings.Contains(string(raw), "\n    server:") {
+		t.Fatalf("unexpected auth.yaml keys: %s", raw)
 	}
 }
 
@@ -266,34 +287,57 @@ func TestClearSessionRemovesEmptyFile(t *testing.T) {
 	}
 }
 
-func TestLegacySubjectAndDerivedServiceServer(t *testing.T) {
+func TestLegacyFieldsAndDerivedTunnelServer(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	p, _ := Path()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte("current: https://auth.soulink.cam\nsessions:\n  https://auth.soulink.cam:\n    issuer: https://auth.soulink.cam\n    subject: legacy-sub\n    access_token: a\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte("current: https://auth.soulink.cam\nsessions:\n  https://auth.soulink.cam:\n    issuer: https://auth.soulink.cam\n    subject: legacy-sub\n    server: https://legacy-tunnel.example.com\n    access_token: a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := LoadCurrent()
-	if err != nil || s == nil || s.Subject != "legacy-sub" {
-		t.Fatalf("legacy subject not loaded: %+v, %v", s, err)
+	if err != nil || s == nil || s.Subject != "legacy-sub" || s.ServerTunnel != "https://legacy-tunnel.example.com" {
+		t.Fatalf("legacy fields not loaded: %+v, %v", s, err)
 	}
-	if got := s.ServiceServer(); got != "https://tunnel.soulink.cam" {
-		t.Fatalf("ServiceServer = %q", got)
+	if got := s.TunnelServer(); got != "https://legacy-tunnel.example.com" {
+		t.Fatalf("legacy recorded TunnelServer = %q", got)
+	}
+	s.ServerTunnel = ""
+	if got := s.TunnelServer(); got != "https://tunnel.soulink.cam" {
+		t.Fatalf("TunnelServer = %q", got)
 	}
 	for _, tc := range []struct{ issuer, want string }{
 		{"https://auth.soulink.cam", "https://tunnel.soulink.cam"},
 		{"https://auth.overseas.example.com/", "https://tunnel.overseas.example.com"},
 		{"http://127.0.0.1:8080", ""},
 	} {
-		if got := DeriveServiceServer(tc.issuer); got != tc.want {
-			t.Errorf("DeriveServiceServer(%q) = %q, want %q", tc.issuer, got, tc.want)
+		if got := DeriveTunnelServer(tc.issuer); got != tc.want {
+			t.Errorf("DeriveTunnelServer(%q) = %q, want %q", tc.issuer, got, tc.want)
 		}
 	}
-	s.Server = "https://custom.example.com"
-	if got := s.ServiceServer(); got != "https://custom.example.com" {
+	s.ServerTunnel = "https://custom.example.com"
+	if got := s.TunnelServer(); got != "https://custom.example.com" {
 		t.Fatalf("recorded server should win, got %q", got)
+	}
+}
+
+func TestApplyClaimsNameAndLegacySession(t *testing.T) {
+	// 优先 preferred_username，其次 name，最后 displayName；sub 保持 Casdoor 用户唯一 ID。
+	tok := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{
+		"sub": "182378cf-af5e-4fc1-99eb-ea8ad1b1a1a9", "preferred_username": "jason", "name": "jason-name", "displayName": "Jason Display",
+	}) + "."
+	s := &Session{AccessToken: tok}
+	applyClaims(s)
+	if s.Subject != "182378cf-af5e-4fc1-99eb-ea8ad1b1a1a9" || s.Name != "jason" || s.Account() != "jason" {
+		t.Fatalf("claims parsed wrong: %+v", s)
+	}
+	// 无 preferred_username 时退回 name
+	tok2 := "eyJhbGciOiJub25lIn0." + b64json(map[string]any{"sub": "u1", "name": "jason2"}) + "."
+	s2 := &Session{AccessToken: tok2}
+	applyClaims(s2)
+	if s2.Name != "jason2" {
+		t.Fatalf("fallback name = %q", s2.Name)
 	}
 }
 

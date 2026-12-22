@@ -104,7 +104,7 @@ func resolveOne(flagVal, envName, fileVal, defVal string) (value, source string)
 }
 
 // resolveDefaults 补齐运行参数（flag > env > 配置文件 > 内置默认）；
-// 未显式指定 server 时：已登录 OIDC 使用会话记录的服务入口（默认 auth.X → tunnel.X），
+// 未显式指定 server 时：已登录 OIDC 使用会话记录的 Tunnel 入口（server_tunnel，默认 auth.X → tunnel.X），
 // 未登录沿用内置 defaultServer（兼容旧 hub/guest）。
 // 凭据优先级：--token / SOULINK_TOKEN > 与当前 server 匹配的 config token >
 // 已保存的 OIDC 登录会话（soulink auth login）> config token > guest 公开 token。
@@ -124,9 +124,9 @@ func resolveDefaults(opts *client.Options) error {
 		}
 		loadedSession = true
 		if sess != nil {
-			if srv := sess.ServiceServer(); srv != "" {
+			if srv := sess.TunnelServer(); srv != "" {
 				defServer = srv
-			} else if srv := auth.DeriveServiceServer(auth.DefaultIssuer); srv != "" {
+			} else if srv := auth.DeriveTunnelServer(auth.DefaultIssuer); srv != "" {
 				defServer = srv
 			}
 		}

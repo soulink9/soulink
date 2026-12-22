@@ -24,12 +24,16 @@ const (
 )
 
 // Session 是一次 CLI 登录获得的 OIDC 会话（按 issuer 保存）。
+// Sub 是 Casdoor 签发的用户唯一 ID（JWT sub，各服务以它映射身份）；
+// Name 是登录用户名（JWT preferred_username / name，例如 jason），用于展示；
+// ServerTunnel 记录该部署的 Tunnel 服务入口，后续其他服务入口可按 server_<service> 扩展。
 type Session struct {
 	Issuer             string    `yaml:"issuer"`
 	ClientID           string    `yaml:"client_id"`
 	Subject            string    `yaml:"sub,omitempty"`
+	Name               string    `yaml:"name,omitempty"`
 	Email              string    `yaml:"email,omitempty"`
-	Server             string    `yaml:"server,omitempty"`
+	ServerTunnel       string    `yaml:"server_tunnel,omitempty"`
 	AccessToken        string    `yaml:"access_token"`
 	RefreshToken       string    `yaml:"refresh_token,omitempty"`
 	IDToken            string    `yaml:"id_token,omitempty"`
@@ -42,12 +46,13 @@ type Session struct {
 	RefreshExpiresAt   time.Time `yaml:"refresh_expires_at,omitempty"`
 }
 
-// UnmarshalYAML 兼容早期把 subject 写为 subject 键的会话文件，新文件统一写 sub。
+// UnmarshalYAML 兼容早期会话字段名：subject → sub、server → server_tunnel。
 func (s *Session) UnmarshalYAML(n *yaml.Node) error {
 	type sessionAlias Session
 	var aux struct {
 		sessionAlias `yaml:",inline"`
 		LegacySub    string `yaml:"subject"`
+		LegacyServer string `yaml:"server"`
 	}
 	if err := n.Decode(&aux); err != nil {
 		return err
@@ -56,11 +61,17 @@ func (s *Session) UnmarshalYAML(n *yaml.Node) error {
 	if s.Subject == "" {
 		s.Subject = aux.LegacySub
 	}
+	if s.ServerTunnel == "" {
+		s.ServerTunnel = aux.LegacyServer
+	}
 	return nil
 }
 
-// Account 返回用于展示的账号标识（优先邮箱，其次 sub）。
+// Account 返回用于展示的账号标识（优先用户名 name，其次邮箱，最后 sub）。
 func (s *Session) Account() string {
+	if s.Name != "" {
+		return s.Name
+	}
 	if s.Email != "" {
 		return s.Email
 	}
@@ -70,21 +81,21 @@ func (s *Session) Account() string {
 	return "unknown"
 }
 
-// ServiceServer 返回该会话对应的服务入口：优先登录时记录的 server，
+// TunnelServer 返回该会话对应的 Tunnel 入口：优先登录时记录的 server_tunnel，
 // 否则按 issuer 的 auth.<域名> → tunnel.<域名> 约定推导；无法推导时返回空。
-func (s *Session) ServiceServer() string {
+func (s *Session) TunnelServer() string {
 	if s == nil {
 		return ""
 	}
-	if s.Server != "" {
-		return s.Server
+	if s.ServerTunnel != "" {
+		return s.ServerTunnel
 	}
-	return DeriveServiceServer(s.Issuer)
+	return DeriveTunnelServer(s.Issuer)
 }
 
-// DeriveServiceServer 从身份服务 issuer 推导同部署的服务入口（auth.X → tunnel.X）。
+// DeriveTunnelServer 从身份服务 issuer 推导同部署的 Tunnel 入口（auth.X → tunnel.X）。
 // 非 auth.<域名> 形式的 issuer 返回空，由调用方用显式 --server 或内置默认兜底。
-func DeriveServiceServer(issuer string) string {
+func DeriveTunnelServer(issuer string) string {
 	u, err := url.Parse(strings.TrimSpace(issuer))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
@@ -179,9 +190,11 @@ func LoadCurrent() (*Session, error) {
 	}
 	issuer := normalizeIssuer(f.Current)
 	if s := f.Sessions[issuer]; s != nil {
+		applyClaims(s)
 		return s, nil
 	}
 	if s := f.Sessions[DefaultIssuer]; s != nil {
+		applyClaims(s)
 		return s, nil
 	}
 	return nil, nil

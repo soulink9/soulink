@@ -139,12 +139,12 @@ func Login(ctx context.Context, issuer, clientID, server string, noBrowser bool,
 	now := time.Now()
 	server = strings.TrimRight(strings.TrimSpace(server), "/")
 	if server == "" {
-		server = DeriveServiceServer(issuer)
+		server = DeriveTunnelServer(issuer)
 	}
 	sess := &Session{
 		Issuer:             issuer,
 		ClientID:           clientID,
-		Server:             server,
+		ServerTunnel:       server,
 		AccessToken:        tr.AccessToken,
 		RefreshToken:       tr.RefreshToken,
 		IDToken:            tr.IDToken,
@@ -403,7 +403,15 @@ func applyClaims(s *Session) {
 		}
 		if s.Subject == "" {
 			if v, ok := c["sub"].(string); ok {
-				s.Subject = v
+				s.Subject = strings.TrimSpace(v)
+			}
+		}
+		if s.Name == "" {
+			for _, key := range []string{"preferred_username", "name", "displayName"} {
+				if v, ok := c[key].(string); ok && strings.TrimSpace(v) != "" {
+					s.Name = strings.TrimSpace(v)
+					break
+				}
 			}
 		}
 		if s.Email == "" {
