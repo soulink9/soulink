@@ -74,6 +74,7 @@ func newRootCmd() *cobra.Command {
 	tunnelHTTP, _ := newHTTPCmd(tunnel)
 	tunnel.AddCommand(tunnelHTTP)
 	root.AddCommand(tunnel)
+	addCloudCommands(root, cloudAPI)
 	return root
 }
 

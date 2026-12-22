@@ -90,3 +90,14 @@ shell 自动补全：`soulink completion bash|zsh|fish|powershell`（按命令�
 
 `proto/` 是 hub 与 local 共享的协议契约包（握手 DTO + wsconn 适配器），
 hub 以 Go module 方式引用本仓库。
+
+### Soulink Cloud 环境访问（研发版）
+
+需要支持 /v1/kube-sessions 的私有 Cloud 服务。通过独立环境变量 SOULINK_CLOUD_TOKEN 提供个人 Cloud API 令牌。不会读取 Tunnel 登录信息。将本版本 soulink 放入 PATH，并在执行 kubectl 的终端保留该环境变量。
+
+```sh
+soulink env kubeconfig my-game/dev > my-game-dev.json
+kubectl --kubeconfig my-game-dev.json get pods
+```
+
+输出为独立配置，不会修改 ~/.kube/config，未包含长期令牌。kubectl 调用 `soulink auth kube-token --environment <UUID>` 获取临时凭据，请勿记录该命令的输出。当前只支持个人空间下已就绪的远程试点环境，未公开发布。
