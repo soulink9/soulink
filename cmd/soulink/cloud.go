@@ -59,9 +59,12 @@ func cloudSession(ctx context.Context, endpoint, target string) (kubeAccess, err
 	}
 	return out, nil
 }
-func addCloudCommands(root *cobra.Command, endpoint string) {
+func addCloudCommands(root, auth *cobra.Command, endpoint string) {
 	env := &cobra.Command{Use: "env", Short: "Manage Soulink Cloud environments"}
-	auth := &cobra.Command{Use: "auth", Short: "Authenticate with Soulink Cloud"}
+	if auth == nil {
+		auth = &cobra.Command{Use: "auth", Short: "Authenticate with Soulink services"}
+		root.AddCommand(auth)
+	}
 	env.AddCommand(&cobra.Command{Use: "kubeconfig <项目>/<环境>", Short: "输出原生 kubectl 配置，不改写本机文件", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if i := strings.LastIndexByte(args[0], '/'); i <= 0 || i == len(args[0])-1 {
 			return errors.New("请指定 项目/环境")
@@ -91,5 +94,5 @@ func addCloudCommands(root *cobra.Command, endpoint string) {
 	plugin.Flags().StringVar(&id, "environment", "", "环境 UUID")
 	_ = plugin.MarkFlagRequired("environment")
 	auth.AddCommand(plugin)
-	root.AddCommand(env, auth)
+	root.AddCommand(env)
 }

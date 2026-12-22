@@ -31,6 +31,9 @@ type Options struct {
 	Target      string // 转发目标：端口 / host:port / http(s)://host[:port]，见 ParseTarget
 	Insecure    bool   // wss 跳过证书校验（自签场景）
 	RewriteHost bool   // 把 Host 头改写为目标地址（本地服务只接受回环 Host 时启用）
+	// TokenSource 为动态凭据来源（OIDC access token）：非 nil 时每次建连前取有效令牌，
+	// 服务端返回 401 时以 forceRefresh=true 强制续期并重试一次；此时忽略 Token。
+	TokenSource func(ctx context.Context, forceRefresh bool) (string, error)
 }
 
 // resumeState 是最近一次成功注册的随机域名与认领凭证，
@@ -51,7 +54,7 @@ const (
 
 // errUnauthorized 表示 hub 拒绝了凭据（401）。
 // 重试不会改变结果，Run 遇此错误直接退出。
-var errUnauthorized = errors.New("unauthorized: token 无效或已吊销（检查 `soulink config set token` 或 --token）")
+var errUnauthorized = errors.New("unauthorized: 访问凭据无效或已过期（执行 `soulink auth login` 重新登录，或用 `--token` 指定令牌）")
 
 // Run 维持隧道长连接：断线后指数退避重连，直到 ctx 取消。
 // target 解析失败、认证被拒（401）属配置错误，立即返回不重试。
@@ -117,9 +120,27 @@ func runOnce(ctx context.Context, opts Options, target forward.Target, prev *res
 		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // 用户显式指定
 	}
 
-	header := http.Header{}
-	header.Set("Authorization", "Bearer "+opts.Token)
-	ws, resp, err := dialer.DialContext(ctx, u, header)
+	token := opts.Token
+	if opts.TokenSource != nil {
+		var err error
+		token, err = opts.TokenSource(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	dial := func(tok string) (*websocket.Conn, *http.Response, error) {
+		header := http.Header{}
+		header.Set("Authorization", "Bearer "+tok)
+		return dialer.DialContext(ctx, u, header)
+	}
+	ws, resp, err := dial(token)
+	if err != nil && resp != nil && resp.StatusCode == http.StatusUnauthorized && opts.TokenSource != nil {
+		// access token 可能刚过期或被吊销：强制续期一次再试。force 刷新仍 401 则视为凭据无效。
+		if fresh, rerr := opts.TokenSource(ctx, true); rerr == nil && fresh != "" && fresh != token {
+			token = fresh
+			ws, resp, err = dial(token)
+		}
+	}
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
 			return nil, errUnauthorized

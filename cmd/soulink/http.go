@@ -46,7 +46,7 @@ func newHTTPCmd(root *cobra.Command) (*cobra.Command, func(cmd *cobra.Command, a
 		RunE: run,
 	}
 	cmd.Flags().StringVar(&opts.Server, "server", "", "hub address (default: env/config file, else built-in)")
-	cmd.Flags().StringVar(&opts.Token, "token", "", "access token (default: env/config file, else guest)")
+	cmd.Flags().StringVar(&opts.Token, "token", "", "access token (default: env/config file, else OIDC login, else guest)")
 	cmd.Flags().StringVar(&opts.Subdomain, "subdomain", "", "requested subdomain (registered users only)")
 	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "skip TLS verification for wss")
 	cmd.Flags().BoolVar(&opts.RewriteHost, "rewrite-host", false, "rewrite Host header to the target address and strip Origin/Referer (for local services rejecting public Host/Origin)")

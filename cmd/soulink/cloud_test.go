@@ -25,7 +25,7 @@ func TestCloudExec(t *testing.T) {
 	defer srv.Close()
 	for _, args := range [][]string{{"env", "kubeconfig", "demo/dev"}, {"auth", "kube-token", "--environment", id}} {
 		root := &cobra.Command{Use: "soulink"}
-		addCloudCommands(root, srv.URL)
+		addCloudCommands(root, nil, srv.URL)
 		var buf bytes.Buffer
 		root.SetOut(&buf)
 		root.SetArgs(args)

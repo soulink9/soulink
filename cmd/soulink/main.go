@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/soulink9/soulink/client"
+	"github.com/soulink9/soulink/internal/auth"
 	"github.com/soulink9/soulink/internal/config"
 )
 
@@ -68,13 +71,14 @@ func newRootCmd() *cobra.Command {
 		return runHTTP(cmd, args)
 	}
 
-	root.AddCommand(httpCmd, newConfigCmd(), newCompletionCmd())
+	authCmd := newAuthCmd()
+	root.AddCommand(httpCmd, newConfigCmd(), authCmd, newLoginAliasCmd(), newCompletionCmd())
 	// 新命令使用独立的 flag 变量，保留 soulink <target> 和 soulink http。
 	tunnel := &cobra.Command{Use: "tunnel", Short: "Manage tunnels"}
 	tunnelHTTP, _ := newHTTPCmd(tunnel)
 	tunnel.AddCommand(tunnelHTTP)
 	root.AddCommand(tunnel)
-	addCloudCommands(root, cloudAPI)
+	addCloudCommands(root, authCmd, cloudAPI)
 	return root
 }
 
@@ -100,17 +104,60 @@ func resolveOne(flagVal, envName, fileVal, defVal string) (value, source string)
 }
 
 // resolveDefaults 补齐运行参数（flag > env > 配置文件 > 内置默认）；
-// token 的兜底是 guest 公开 token。配置文件损坏属显式错误，不得静默回落。
+// 凭据优先级：--token / SOULINK_TOKEN > 与当前 server 匹配的 config token >
+// 已保存的 OIDC 登录会话（soulink auth login）> config token > guest 公开 token。
+// 配置文件损坏属显式错误，不得静默回落。
 func resolveDefaults(opts *client.Options) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	opts.Server, _ = resolveOne(opts.Server, envServer, cfg.Server, defaultServer)
-	opts.Token, _ = resolveOne(opts.Token, envToken, cfg.Token, "")
-	if opts.Token == "" {
-		opts.Token = defaultGuestToken
-		fmt.Println("未配置 token，使用 guest 通道（随机域名，有时效限制）。执行 `soulink config set token <token>` 可获得固定域名。")
+	if opts.Token != "" {
+		return nil
 	}
+	if v := os.Getenv(envToken); v != "" {
+		opts.Token = v
+		return nil
+	}
+	// 配置文件里的 token 属于它配置的 server（老用户一般指向旧 hub）；换了 server
+	// 就不要把它发过去，避免旧 token 盖住新登录的 OIDC 会话。
+	if cfg.Token != "" && sameServerHost(cfg.Server, opts.Server) {
+		opts.Token = cfg.Token
+		return nil
+	}
+	sess, err := auth.LoadCurrent()
+	if err != nil {
+		return err
+	}
+	if sess != nil {
+		opts.TokenSource = auth.TokenSource
+		return nil
+	}
+	if cfg.Token != "" {
+		opts.Token = cfg.Token
+		return nil
+	}
+	opts.Token = defaultGuestToken
+	fmt.Println("未登录且未配置 token，使用 guest 通道（随机域名，有时效限制）。执行 `soulink auth login` 可登录账号。")
 	return nil
+}
+
+// sameServerHost 判断两个 server 地址是否指向同一主机（缺省按内置默认地址比较）。
+func sameServerHost(a, b string) bool {
+	host := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			s = defaultServer
+		}
+		if !strings.Contains(s, "://") {
+			s = "https://" + s
+		}
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" {
+			return strings.ToLower(s)
+		}
+		return strings.ToLower(u.Host)
+	}
+	return host(a) == host(b)
 }

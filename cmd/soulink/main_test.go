@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/soulink9/soulink/client"
+	"github.com/soulink9/soulink/internal/auth"
 	"github.com/soulink9/soulink/internal/config"
 )
 
@@ -136,5 +137,61 @@ func TestHTTPCommandPaths(t *testing.T) {
 		if cmd.Flags().Lookup("server") == nil || cmd.Flags().Lookup("rewrite-host") == nil {
 			t.Fatalf("missing HTTP flags for %v", path)
 		}
+	}
+}
+
+// TestResolveDefaultsPrefersOIDCSessionForOtherServer 校验：
+// 配置文件里的旧 token 只用于它配置的旧 server；换到新 server 时自动使用 OIDC 登录会话。
+func TestResolveDefaultsPrefersOIDCSessionForOtherServer(t *testing.T) {
+	isolateEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := config.Save(&config.Config{Server: "https://hub.soulink.cam", Token: "old-token"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.SaveSession(&auth.Session{Issuer: auth.DefaultIssuer, ClientID: auth.DefaultClientID, AccessToken: "oidc-token"}); err != nil {
+		t.Fatal(err)
+	}
+	// 同一 server：仍用配置文件 token（兼容旧 hub 老用户）
+	opts := client.Options{}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Token != "old-token" || opts.TokenSource != nil {
+		t.Fatalf("same server should use config token, got token=%q source=%v", opts.Token, opts.TokenSource != nil)
+	}
+	// 新 server：旧 token 不发过去，改用 OIDC 会话
+	opts = client.Options{Server: "https://tunnel.soulink.cam"}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Token != "" || opts.TokenSource == nil {
+		t.Fatalf("new server should use OIDC session, got token=%q source=%v", opts.Token, opts.TokenSource != nil)
+	}
+	// 显式 --token 优先级最高
+	opts = client.Options{Server: "https://tunnel.soulink.cam", Token: "explicit"}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Token != "explicit" || opts.TokenSource != nil {
+		t.Fatalf("explicit token should win, got token=%q", opts.Token)
+	}
+}
+
+func TestAuthCommandsRegistered(t *testing.T) {
+	root := newRootCmd()
+	for _, path := range [][]string{{"auth", "login"}, {"auth", "status"}, {"auth", "logout"}, {"auth", "kube-token"}, {"login"}} {
+		cmd, _, err := root.Find(path)
+		if err != nil || cmd == nil || cmd.Name() != path[len(path)-1] {
+			t.Fatalf("command %v not registered: %v", path, err)
+		}
+	}
+	n := 0
+	for _, c := range root.Commands() {
+		if c.Name() == "auth" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("expected exactly one auth command, got %d", n)
 	}
 }
