@@ -239,6 +239,18 @@ a:hover { text-decoration: underline; }
   padding: 14px 18px;
   overflow-x: auto;
 }
+.callout {
+  margin-top: 40px;
+  padding: 22px 24px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-2);
+  border-radius: 12px;
+}
+.callout h3 { margin-top: 0; }
+.callout .code { margin-top: 12px; }
+.console-hint { margin-top: 10px; }
+.console-hint a { word-break: break-all; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 

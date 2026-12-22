@@ -19,11 +19,11 @@ const (
 )
 
 // newAuthCmd 构建 auth 命令族：login / status / logout。
-// 登录对象是平台 Casdoor issuer；一次登录的 access token 可供所有第一方服务使用。
+// 登录对象是平台 Casdoor issuer；登录后用于访问 Soulink Tunnel。
 func newAuthCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "auth",
-		Short: "Log in to Soulink services with OIDC",
+		Short: "Log in to Soulink Tunnel with OIDC",
 	}
 	cmd.AddCommand(newAuthLoginCmd(), newAuthStatusCmd(), newAuthLogoutCmd())
 	return cmd
@@ -42,10 +42,10 @@ func newAuthLoginCmd() *cobra.Command {
 	var server string
 	cmd := &cobra.Command{
 		Use:   "login [issuer]",
-		Short: "Log in once to Soulink (browser authorization + PKCE)",
-		Long: `通过浏览器登录平台身份服务（默认 ` + auth.DefaultIssuer + `），一次登录后可访问所有
-第一方服务（Tunnel / Cloud / Mesh）。令牌保存在 ~/.soulink/auth.yaml（0600），
-后续自动用 refresh token 续期，无需重复登录。
+		Short: "Log in to Soulink Tunnel (browser authorization + PKCE)",
+		Long: `通过浏览器登录平台身份服务（默认 ` + auth.DefaultIssuer + `），登录后即可使用对应
+Soulink Tunnel 账号（默认服务入口 https://tunnel.soulink.cam）。令牌保存在
+~/.soulink/auth.yaml（0600），后续自动用 refresh token 续期，无需重复登录。
 
 登录成功后记录账号的用户名（name，如 jason）、sub（Casdoor 用户唯一 ID）、refresh token
 更新时间/过期时间，以及本次登录对应的 Tunnel 入口（server_tunnel）；后续 soulink http 未显式

@@ -60,9 +60,9 @@ func cloudSession(ctx context.Context, endpoint, target string) (kubeAccess, err
 	return out, nil
 }
 func addCloudCommands(root, auth *cobra.Command, endpoint string) {
-	env := &cobra.Command{Use: "env", Short: "Manage Soulink Cloud environments"}
+	env := &cobra.Command{Use: "env", Short: "Manage Soulink Cloud environments", Hidden: true}
 	if auth == nil {
-		auth = &cobra.Command{Use: "auth", Short: "Authenticate with Soulink services"}
+		auth = &cobra.Command{Use: "auth", Short: "Log in to Soulink Tunnel"}
 		root.AddCommand(auth)
 	}
 	env.AddCommand(&cobra.Command{Use: "kubeconfig <项目>/<环境>", Short: "输出原生 kubectl 配置，不改写本机文件", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -81,7 +81,7 @@ func addCloudCommands(root, auth *cobra.Command, endpoint string) {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(config)
 	}})
 	var id string
-	plugin := &cobra.Command{Use: "kube-token --environment <ID>", Short: "为 kubectl 输出短期 ExecCredential，勿保存或分享输出", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	plugin := &cobra.Command{Use: "kube-token --environment <ID>", Short: "为 kubectl 输出短期 ExecCredential，勿保存或分享输出", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !environmentID.MatchString(id) {
 			return errors.New("请指定有效的环境 UUID")
 		}

@@ -81,7 +81,7 @@ main() {
 
   printf '已安装 soulink %s -> %s\n' "$VERSION" "$INSTALL_DIR/$BIN"
   path_notice "$BIN" "$INSTALL_DIR"
-  printf '\n直接使用（匿名、免注册）：\n  soulink 3000\n\n固定域名：到 https://hub.soulink.cam 注册后执行\n  soulink config set token <token>\n'
+  printf '\n推荐登录（固定域名与更高配额，控制台：https://tunnel.soulink.cam）：\n  soulink auth login\n  soulink http 3000 --subdomain myapp\n\n免登录试用（随机域名，有时效与配额限制）：\n  soulink http 3000\n'
 }
 
 # 解析最新版本号：先试 GitHub API（国内通常可达），再试内置镜像的

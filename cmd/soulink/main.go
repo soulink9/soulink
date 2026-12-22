@@ -15,13 +15,13 @@ import (
 	"github.com/soulink9/soulink/internal/config"
 )
 
-const defaultGuestToken = "soulink-guest" // 与 hub 默认配置一致的公开 token
+const defaultGuestToken = "soulink-guest" // 官方部署的公开 guest token
 
-// defaultServer 与 defaultGuestToken 共同描述「官方部署」的身份：hub 地址与 guest 公开 token
-// 必须成对匹配（hub 侧 guest_token 不一致时 guest 通道回 401），换部署时两者一起改。
+// defaultServer 与 defaultGuestToken 共同描述「官方部署」的身份：Tunnel 地址与 guest 公开 token
+// 必须成对匹配（服务端 guest_token 不一致时 guest 通道回 401），换部署时两者一起改。
 // 用 var 而非 const，以便经 -ldflags "-X main.defaultServer=..." 覆盖；置空即恢复「必须显式指定地址」。
 // 必须带 scheme：client 对裸 host 补的是 ws://（明文），只有 https:// 才走 wss。
-var defaultServer = "https://hub.soulink.cam"
+var defaultServer = "https://tunnel.soulink.cam"
 
 // 版本信息由发布流程经 -ldflags 注入（make build/dist，三件套见 Makefile）。
 var (
@@ -105,7 +105,7 @@ func resolveOne(flagVal, envName, fileVal, defVal string) (value, source string)
 
 // resolveDefaults 补齐运行参数（flag > env > 配置文件 > 内置默认）；
 // 未显式指定 server 时：已登录 OIDC 使用会话记录的 Tunnel 入口（server_tunnel，默认 auth.X → tunnel.X），
-// 未登录沿用内置 defaultServer（兼容旧 hub/guest）。
+// 未登录沿用内置 defaultServer（guest 通道）。
 // 凭据优先级：--token / SOULINK_TOKEN > 与当前 server 匹配的 config token >
 // 已保存的 OIDC 登录会话（soulink auth login）> config token > guest 公开 token。
 // 配置文件损坏属显式错误，不得静默回落。
@@ -139,9 +139,9 @@ func resolveDefaults(opts *client.Options) error {
 		opts.Token = v
 		return nil
 	}
-	// 配置文件里的 token 属于它配置的 server（老用户一般指向旧 hub）；换了 server
-	// 就不要把它发过去，避免旧 token 盖住新登录的 OIDC 会话。
-	if cfg.Token != "" && sameServerHost(cfg.Server, opts.Server) {
+	// 显式配置了 server 的 token 只用于对应主机；未写 server 的历史 token 不抢占
+	// 已保存的 OIDC 会话（它可能属于旧部署），无 OIDC 会话时再兜底使用。
+	if cfg.Token != "" && cfg.Server != "" && sameServerHost(cfg.Server, opts.Server) {
 		opts.Token = cfg.Token
 		return nil
 	}

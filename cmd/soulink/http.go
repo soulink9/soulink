@@ -28,7 +28,7 @@ func newHTTPCmd(root *cobra.Command) (*cobra.Command, func(cmd *cobra.Command, a
 	cmd := &cobra.Command{
 		Use:   "http <target>",
 		Short: "Expose a local HTTP/WebSocket service",
-		Long: `Expose a local HTTP/WebSocket service through the hub.
+		Long: `Expose a local HTTP/WebSocket service through Soulink Tunnel.
 
 <target> 支持以下形式：
   3000                      本机端口（等价 127.0.0.1:3000）
@@ -41,11 +41,11 @@ func newHTTPCmd(root *cobra.Command) (*cobra.Command, func(cmd *cobra.Command, a
 加 --rewrite-host 把 Host 头改写为目标地址，并删除 Origin 与 Referer 头。
 
 参数优先级：--server/--token flag > SOULINK_SERVER/SOULINK_TOKEN 环境变量 >
-~/.soulink/config.yaml（soulink config set 写入）> 内置默认。`,
+~/.soulink/config.yaml（soulink config set 写入）> 已保存的 OIDC 登录会话 > 内置默认。`,
 		Args: cobra.ExactArgs(1),
 		RunE: run,
 	}
-	cmd.Flags().StringVar(&opts.Server, "server", "", "hub address (default: env/config file, else built-in)")
+	cmd.Flags().StringVar(&opts.Server, "server", "", "tunnel address (default: env/config file, else built-in)")
 	cmd.Flags().StringVar(&opts.Token, "token", "", "access token (default: env/config file, else OIDC login, else guest)")
 	cmd.Flags().StringVar(&opts.Subdomain, "subdomain", "", "requested subdomain (registered users only)")
 	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "skip TLS verification for wss")

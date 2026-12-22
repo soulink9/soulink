@@ -145,14 +145,14 @@ func TestHTTPCommandPaths(t *testing.T) {
 func TestResolveDefaultsPrefersOIDCSessionForOtherServer(t *testing.T) {
 	isolateEnv(t)
 	t.Setenv("HOME", t.TempDir())
-	if err := config.Save(&config.Config{Server: "https://hub.soulink.cam", Token: "old-token"}); err != nil {
+	if err := config.Save(&config.Config{Server: "https://old.example.com", Token: "old-token"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := auth.SaveSession(&auth.Session{Issuer: auth.DefaultIssuer, ClientID: auth.DefaultClientID, AccessToken: "oidc-token"}); err != nil {
 		t.Fatal(err)
 	}
-	// 同一 server：仍用配置文件 token（兼容旧 hub 老用户）
-	opts := client.Options{}
+	// 同一 server：仍用配置文件 token（显式配置的 token 优先）
+	opts := client.Options{Server: "https://old.example.com"}
 	if err := resolveDefaults(&opts); err != nil {
 		t.Fatal(err)
 	}

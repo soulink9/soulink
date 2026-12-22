@@ -46,12 +46,12 @@ func newConfigCmd() *cobra.Command {
 		Long: `Set a config key in ~/.soulink/config.yaml.
 
 可用键：
-  server  hub 地址（如 https://hub.soulink.cam）
-  token   访问令牌（在 hub 网站「我的 Token」页面创建）
+  server  Tunnel 地址（默认 https://tunnel.soulink.cam）
+  token   访问令牌（在控制台 https://tunnel.soulink.cam 创建）
 
 token 值打码回显；文件权限恒为 0600。
 也可用 SOULINK_SERVER / SOULINK_TOKEN 环境变量临时覆盖（优先级高于配置文件）。`,
-		Example: `  soulink config set server https://hub.soulink.cam
+		Example: `  soulink config set server https://tunnel.soulink.cam
   soulink config set token slk_xxx`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

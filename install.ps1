@@ -156,11 +156,12 @@ try {
     Write-Host "已安装 soulink $Version -> $InstallDir\$Bin"
     Show-PathNotice $Bin $InstallDir
     Write-Host ""
-    Write-Host "直接使用（匿名、免注册）："
-    Write-Host "  soulink 3000"
+    Write-Host "推荐登录（固定域名与更高配额，控制台：https://tunnel.soulink.cam）："
+    Write-Host "  soulink auth login"
+    Write-Host "  soulink http 3000 --subdomain myapp"
     Write-Host ""
-    Write-Host "固定域名：到 https://hub.soulink.cam 注册后执行"
-    Write-Host "  soulink config set token <token>"
+    Write-Host "免登录试用（随机域名，有时效与配额限制）："
+    Write-Host "  soulink http 3000"
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

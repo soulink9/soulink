@@ -40,7 +40,7 @@ func TestHandleRewriteHost(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
 	mine := serve(t, Target{Addr: addr}, true)
-	fmt.Fprintf(mine, "POST /api?q=1 HTTP/1.1\r\nHost: abc123.apps.soulink.cam\r\nOrigin: https://abc123.apps.soulink.cam\r\nReferer: https://abc123.apps.soulink.cam/\r\nContent-Length: 4\r\n\r\nbody")
+	fmt.Fprintf(mine, "POST /api?q=1 HTTP/1.1\r\nHost: abc123.tunnel.soulink.cam\r\nOrigin: https://abc123.tunnel.soulink.cam\r\nReferer: https://abc123.tunnel.soulink.cam/\r\nContent-Length: 4\r\n\r\nbody")
 
 	resp, err := http.ReadResponse(bufio.NewReader(mine), nil)
 	if err != nil {
@@ -80,17 +80,17 @@ func TestHandleRawKeepsHost(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 
 	mine := serve(t, Target{Addr: addr}, false)
-	fmt.Fprintf(mine, "GET / HTTP/1.1\r\nHost: abc123.apps.soulink.cam\r\nOrigin: https://abc123.apps.soulink.cam\r\n\r\n")
+	fmt.Fprintf(mine, "GET / HTTP/1.1\r\nHost: abc123.tunnel.soulink.cam\r\nOrigin: https://abc123.tunnel.soulink.cam\r\n\r\n")
 
 	resp, err := http.ReadResponse(bufio.NewReader(mine), nil)
 	if err != nil {
 		t.Fatalf("ReadResponse: %v", err)
 	}
 	resp.Body.Close()
-	if gotHost != "abc123.apps.soulink.cam" {
+	if gotHost != "abc123.tunnel.soulink.cam" {
 		t.Errorf("Host = %q, want 原样透传公网域名", gotHost)
 	}
-	if gotOrigin != "https://abc123.apps.soulink.cam" {
+	if gotOrigin != "https://abc123.tunnel.soulink.cam" {
 		t.Errorf("Origin = %q, want 原样透传", gotOrigin)
 	}
 }
@@ -125,11 +125,11 @@ func TestHandleRewriteUpgrade(t *testing.T) {
 		}
 		head <- sb.String()
 		c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\n\r\n")) //nolint:errcheck
-		io.Copy(c, br)                                            //nolint:errcheck // echo 升级后的字节
+		io.Copy(c, br)                                              //nolint:errcheck // echo 升级后的字节
 	}()
 
 	mine := serve(t, Target{Addr: ln.Addr().String()}, true)
-	fmt.Fprintf(mine, "GET /ws HTTP/1.1\r\nHost: abc123.apps.soulink.cam\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n")
+	fmt.Fprintf(mine, "GET /ws HTTP/1.1\r\nHost: abc123.tunnel.soulink.cam\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n")
 
 	br := bufio.NewReader(mine)
 	resp, err := http.ReadResponse(br, nil)
