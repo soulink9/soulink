@@ -152,3 +152,20 @@ soulink config unset token
 
 `proto/` 是客户端与服务端共享的协议契约包（握手 DTO + wsconn 适配器），
 服务端以 Go module 方式引用本仓库。
+
+## Cloud 环境管理（开发版，尚未发布）
+
+通过安全方式将独立 Cloud API 令牌注入 `SOULINK_CLOUD_TOKEN`。这些命令不使用 Tunnel 的登录令牌。默认访问个人空间，`--workspace` 接受团队空间的固定名称。项目和环境名只能包含小写字母、数字、内部短横线，创建后不可修改。
+
+```bash
+soulink env list
+soulink env provision personal/default
+soulink project create proj1 --workspace wk1
+soulink env create proj1/test --workspace wk1 --cluster local
+soulink env provision proj1/test --workspace wk1
+soulink env list --workspace wk1
+```
+
+个人默认环境首次申请时由服务端分配集群。候选不表示已预留。普通环境的 create 只登记目标。provision 会申请占用一个环境名额，返回 provisioning 表示已受理。只有 failed 状态可使用 `soulink env retry proj1/test --workspace wk1` 在原集群重试。
+
+环境 ready 后可执行 `soulink env kubeconfig personal/default` 或 `soulink env kubeconfig proj1/test --workspace wk1`，将标准输出保存到独立文件。该命令不会修改本机默认配置。kubectl 调用 soulink 获取短期凭据时仍需 Cloud 令牌。原有 sl- 环境配置继续可用，u- 和 e- 环境需配套支持命名校验的 Cloud 服务端。
