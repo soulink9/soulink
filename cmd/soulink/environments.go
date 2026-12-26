@@ -1,124 +1,244 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 )
 
-var cloudName = regexp.MustCompile("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+var cloudName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-func validCloudName(s string) bool { return len(s) <= 57 && cloudName.MatchString(s) }
+func validCloudName(s string) bool { return len(s) > 0 && len(s) <= 57 && cloudName.MatchString(s) }
+
+var (
+	cloudPollInterval = 2 * time.Second
+	cloudWaitTimeout  = 5 * time.Minute
+)
+
+type cloudQuota struct {
+	CPUMillicores         int64 `json:"cpu_millicores"`
+	MemoryBytes           int64 `json:"memory_bytes"`
+	EphemeralStorageBytes int64 `json:"ephemeral_storage_bytes"`
+}
+
+type cloudCapabilities struct {
+	ReadResources   bool `json:"read_resources"`
+	ReadLogs        bool `json:"read_logs"`
+	ManageResources bool `json:"manage_resources"`
+	AdminNamespace  bool `json:"admin_namespace"`
+	Retry           bool `json:"retry"`
+	Delete          bool `json:"delete"`
+}
+
+type cloudDiagnostics struct {
+	Step               string     `json:"step"`
+	Attempts           int        `json:"attempts"`
+	LeaseUntil         *time.Time `json:"lease_until"`
+	LeaseActive        bool       `json:"lease_active"`
+	Retryable          bool       `json:"retryable"`
+	RetryBlockedReason string     `json:"retry_blocked_reason"`
+}
 
 type cloudEnv struct {
-	ID, Name, Cluster, Namespace, Status, Reason string
-	Default                                      bool `json:"personal_default"`
-	External                                     bool
-	Suggested                                    string `json:"suggested_cluster"`
+	Name             string             `json:"name"`
+	Cluster          string             `json:"cluster"`
+	Source           string             `json:"source"`
+	Namespace        string             `json:"namespace"`
+	Status           string             `json:"status"`
+	ObservedStatus   string             `json:"observed_status"`
+	ClusterState     string             `json:"cluster_state"`
+	LastSyncAt       *time.Time         `json:"last_sync_at"`
+	Quota            *cloudQuota        `json:"quota"`
+	Spec             string             `json:"spec"`
+	Can              *cloudCapabilities `json:"can"`
+	Diagnostics      *cloudDiagnostics  `json:"diagnostics"`
+	CreatedAt        *time.Time         `json:"created_at"`
+	PersonalDefault  bool               `json:"personal_default"`
+	SuggestedCluster string             `json:"suggested_cluster"`
+	Reason           string             `json:"reason"`
 }
+
 type cloudProject struct {
-	ID, Name     string
-	Environments []cloudEnv
+	Name                 string     `json:"name"`
+	CanCreateEnvironment bool       `json:"can_create_environment"`
+	Environments         []cloudEnv `json:"environments"`
 }
-type cloudSpace struct{ projectsURL, name string }
+
+type cloudOverview struct {
+	Projects []cloudProject `json:"projects"`
+}
+
+type cloudSpace struct {
+	name string
+}
 
 func workspaceFlag(cmd *cobra.Command) {
 	cmd.Flags().String("workspace", "", "空间名称，默认使用个人空间")
 }
-func resolveWorkspace(cmd *cobra.Command, base string) (cloudSpace, error) {
+
+func projectsPath(workspace string) string {
+	return "/v1/workspaces/" + url.PathEscape(workspace) + "/projects"
+}
+
+func envsPath(workspace, project string) string {
+	return projectsPath(workspace) + "/" + url.PathEscape(project) + "/environments"
+}
+
+func envPath(workspace, project, environment string) string {
+	return envsPath(workspace, project) + "/" + url.PathEscape(environment)
+}
+
+func splitProjectTarget(target string) (string, error) {
+	if !validCloudName(target) {
+		return "", usagef("名称须为 1–57 位小写字母、数字或内部短横线")
+	}
+	return target, nil
+}
+
+func splitEnvTarget(target string) (string, string, error) {
+	project, environment, has := strings.Cut(target, "/")
+	if !validCloudName(project) || !has || !validCloudName(environment) || strings.Contains(environment, "/") {
+		return "", "", usagef("名称须为 1–57 位小写字母、数字或内部短横线，环境格式为 项目/环境")
+	}
+	return project, environment, nil
+}
+
+func resolveWorkspace(cmd *cobra.Command, client *cloudClient) (cloudSpace, error) {
 	wanted, _ := cmd.Flags().GetString("workspace")
+	wanted = strings.TrimSpace(wanted)
 	if cmd.Flags().Changed("workspace") && !validCloudName(wanted) {
-		return cloudSpace{}, errors.New("请指定有效的空间名称")
+		return cloudSpace{}, usagef("请指定有效的空间名称")
 	}
 	cursor := ""
 	for {
-		var page struct {
-			Items []struct{ ID, Name, Kind string }
-			Next  string `json:"next_cursor"`
-		}
-		path := base + "/workspaces"
+		q := url.Values{}
 		if cursor != "" {
-			path += "?cursor=" + url.QueryEscape(cursor)
+			q.Set("cursor", cursor)
 		}
-		if err := cloudRequest(cmd.Context(), "GET", path, nil, &page); err != nil {
+		var page struct {
+			Items      []cloudWorkspace `json:"items"`
+			NextCursor *string          `json:"next_cursor"`
+		}
+		if _, err := client.request(cmd.Context(), http.MethodGet, "/v1/workspaces", q, nil, &page); err != nil {
 			return cloudSpace{}, err
 		}
 		for _, w := range page.Items {
-			if (wanted == "" && w.Kind == "personal") || (wanted != "" && wanted == w.Name) {
-				if !environmentID.MatchString(w.ID) {
-					return cloudSpace{}, errors.New("无效的空间 ID")
+			if (wanted == "" && w.Kind == "personal") || (wanted != "" && w.Name == wanted) {
+				if !validCloudName(w.Name) {
+					return cloudSpace{}, errors.New("无效的空间名称")
 				}
-				return cloudSpace{base + "/workspaces/" + w.ID + "/projects", w.Name}, nil
+				return cloudSpace{name: w.Name}, nil
 			}
 		}
-		if page.Next == "" {
-			return cloudSpace{}, errors.New("未找到可访问的空间")
+		next := ""
+		if page.NextCursor != nil {
+			next = *page.NextCursor
 		}
-		if !environmentID.MatchString(page.Next) || page.Next <= cursor {
+		if next == "" {
+			return cloudSpace{}, conflictError(errors.New("未找到可访问的空间"))
+		}
+		if next <= cursor {
 			return cloudSpace{}, errors.New("无效的分页游标")
 		}
-		cursor = page.Next
+		cursor = next
 	}
 }
 
-func (c cloudSpace) list(ctx context.Context) ([]cloudProject, error) {
-	var o struct{ Projects []cloudProject }
-	err := cloudRequest(ctx, "GET", c.projectsURL, nil, &o)
-	return o.Projects, err
+var envStatusLabels = map[string]string{
+	"planned":          "待开通",
+	"provisioning":     "开通中",
+	"ready":            "就绪",
+	"failed":           "失败",
+	"deletion_pending": "待删除",
+	"deleting":         "删除中",
+	"deleted":          "已删除",
+	"delete_failed":    "删除失败",
+	"unknown":          "未知",
 }
-func (c cloudSpace) lookup(ctx context.Context, target string) (cloudProject, cloudEnv, error) {
-	project, name, _ := strings.Cut(target, "/")
-	projects, err := c.list(ctx)
-	if err == nil {
-		for _, p := range projects {
-			if p.Name != project || !environmentID.MatchString(p.ID) {
-				continue
-			}
-			if name == "" {
-				return p, cloudEnv{}, nil
-			}
-			for _, e := range p.Environments {
-				if e.Name == name && environmentID.MatchString(e.ID) {
-					return p, e, nil
-				}
-			}
-		}
-		err = errors.New("未找到可访问的项目或环境")
+
+var clusterStateLabels = map[string]string{
+	"disabled":     "已禁用",
+	"paused":       "已暂停",
+	"waiting":      "等待中",
+	"offline":      "离线",
+	"incompatible": "不兼容",
+	"online":       "在线",
+}
+
+func envStatusLabel(code string) string {
+	if label, ok := envStatusLabels[code]; ok {
+		return label
 	}
-	return cloudProject{}, cloudEnv{}, err
+	if code == "" {
+		return "-"
+	}
+	return code
+}
+
+func envEffectiveStatus(e cloudEnv) string {
+	if e.ObservedStatus != "" {
+		return e.ObservedStatus
+	}
+	return e.Status
+}
+
+func yesNo(v bool) string {
+	if v {
+		return "是"
+	}
+	return "否"
+}
+
+func formatCPU(millicores int64) string {
+	if millicores%1000 == 0 {
+		return fmt.Sprintf("%d 核", millicores/1000)
+	}
+	return fmt.Sprintf("%d 毫核", millicores)
+}
+
+func formatBytes(n int64) string {
+	const gib = int64(1 << 30)
+	const mib = int64(1 << 20)
+	switch {
+	case n >= gib && n%gib == 0:
+		return fmt.Sprintf("%d GiB", n/gib)
+	case n >= mib && n%mib == 0:
+		return fmt.Sprintf("%d MiB", n/mib)
+	default:
+		return fmt.Sprintf("%d 字节", n)
+	}
 }
 
 func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "PROJECT/ENV\tCLUSTER\tNAMESPACE\tSTATUS")
+	fmt.Fprintln(w, "项目/环境\t集群\tNamespace\t状态")
 	for _, p := range projects {
 		for _, e := range p.Environments {
 			target := p.Name + "/" + e.Name
-			if e.Default {
-				target += " (默认)"
+			if e.PersonalDefault {
+				target += "（默认）"
 			}
 			cluster := e.Cluster
 			if cluster == "" {
 				cluster = "待分配"
-				if e.Suggested != "" {
-					cluster += " (候选 " + e.Suggested + ")"
+				if e.SuggestedCluster != "" {
+					cluster += "（候选 " + e.SuggestedCluster + "）"
 				}
 			}
 			ns := e.Namespace
 			if ns == "" {
 				ns = "-"
 			}
-			state := e.Status
-			if e.External {
-				state = "外部维护"
-			} else if e.Reason != "" {
-				state += " (" + e.Reason + ")"
+			state := envStatusLabel(envEffectiveStatus(e))
+			if e.Reason != "" {
+				state += "（" + e.Reason + "）"
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", target, cluster, ns, state)
 		}
@@ -126,89 +246,443 @@ func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 	return w.Flush()
 }
 
-func addEnvironmentCommands(root, env *cobra.Command, base string) {
-	project := &cobra.Command{Use: "project", Short: "管理 Soulink Cloud 项目"}
-	root.AddCommand(project)
-	add := func(parent *cobra.Command, use, short string, n int) *cobra.Command {
-		cmd := &cobra.Command{Use: use, Short: short, Args: cobra.ExactArgs(n), RunE: func(cmd *cobra.Command, args []string) error {
-			return runCloudCommand(cmd, args, base)
-		}}
-		workspaceFlag(cmd)
-		parent.AddCommand(cmd)
-		return cmd
+func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv) error {
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+	line := func(key, value string) { fmt.Fprintf(w, "%s\t%s\n", key, value) }
+	line("环境", project+"/"+e.Name)
+	line("空间", space)
+	cluster := e.Cluster
+	if cluster == "" {
+		cluster = "待分配"
+		if e.SuggestedCluster != "" {
+			cluster += "（候选 " + e.SuggestedCluster + "）"
+		}
 	}
-	add(project, "create <项目>", "创建项目，名称创建后不可修改", 1)
-	add(env, "list", "查看环境、默认标记、目标集群和开通状态", 0)
-	create := add(env, "create <项目>/<环境>", "登记环境，名称创建后不可修改", 1)
-	create.Flags().String("cluster", "", "目标集群")
-	_ = create.MarkFlagRequired("cluster")
-	add(env, "provision <项目>/<环境>", "申请开通，个人默认环境首次开通时自动选择集群", 1)
-	add(env, "retry <项目>/<环境>", "在原集群重试失败的环境", 1)
+	line("集群", cluster)
+	ns := e.Namespace
+	if ns == "" {
+		ns = "-"
+	}
+	line("Namespace", ns)
+	source := e.Source
+	switch source {
+	case "provisioned":
+		source = "由 Cloud 制备"
+	case "existing":
+		source = "已有 Namespace"
+	case "":
+		source = "-"
+	}
+	line("来源", source)
+	line("状态", envStatusLabel(e.Status)+"（"+e.Status+"）")
+	if e.ObservedStatus != "" && e.ObservedStatus != e.Status {
+		line("实际状态", envStatusLabel(e.ObservedStatus)+"（"+e.ObservedStatus+"）")
+	}
+	if e.ClusterState != "" {
+		label := clusterStateLabels[e.ClusterState]
+		if label == "" {
+			label = e.ClusterState
+		}
+		line("集群状态", label)
+	}
+	if e.Spec != "" {
+		line("规格", e.Spec)
+	}
+	if e.Quota != nil {
+		line("配额", fmt.Sprintf("%s CPU / %s 内存 / %s 临时存储", formatCPU(e.Quota.CPUMillicores), formatBytes(e.Quota.MemoryBytes), formatBytes(e.Quota.EphemeralStorageBytes)))
+	}
+	if e.CreatedAt != nil {
+		line("创建时间", formatCloudTime(*e.CreatedAt))
+	}
+	line("最近同步", formatCloudTimePtr(e.LastSyncAt))
+	if e.PersonalDefault {
+		line("个人默认", "是")
+	}
+	if e.Reason != "" {
+		line("原因", e.Reason)
+	}
+	if d := e.Diagnostics; d != nil {
+		parts := []string{fmt.Sprintf("尝试 %d 次", d.Attempts)}
+		if d.Step != "" {
+			parts = append(parts, "步骤 "+d.Step)
+		}
+		parts = append(parts, "可重试 "+yesNo(d.Retryable))
+		if d.LeaseActive {
+			parts = append(parts, "执行中")
+		}
+		if d.RetryBlockedReason != "" {
+			parts = append(parts, "阻塞原因 "+d.RetryBlockedReason)
+		}
+		line("诊断", strings.Join(parts, "，"))
+	}
+	if c := e.Can; c != nil {
+		line("能力", fmt.Sprintf("查看资源=%s，日志=%s，管理资源=%s，管理 Namespace=%s，重试=%s，删除=%s",
+			yesNo(c.ReadResources), yesNo(c.ReadLogs), yesNo(c.ManageResources), yesNo(c.AdminNamespace), yesNo(c.Retry), yesNo(c.Delete)))
+	}
+	return w.Flush()
 }
 
-func runCloudCommand(cmd *cobra.Command, args []string, base string) error {
-	ctx := cmd.Context()
-	op := cmd.Name()
-	projectOnly := cmd.Parent().Name() == "project"
-	var project, name string
-	if len(args) > 0 {
-		var has bool
-		project, name, has = strings.Cut(args[0], "/")
-		if !validCloudName(project) || projectOnly && has || !projectOnly && (!has || !validCloudName(name)) {
-			return errors.New("名称须为 1–57 位小写字母、数字或内部短横线，环境格式为 项目/环境")
-		}
-	}
-	c, err := resolveWorkspace(cmd, base)
-	if err != nil {
-		return err
-	}
-	if op == "list" {
-		projects, err := c.list(ctx)
-		if err != nil {
+func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
+	project := &cobra.Command{Use: "project", Short: "管理 Soulink Cloud 项目"}
+	root.AddCommand(project)
+	root.AddCommand(env)
+
+	// 项目命令
+	projectCreate := &cobra.Command{
+		Use:   "create <项目>",
+		Short: "创建项目，名称创建后不可修改",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := splitProjectTarget(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			var out cloudProject
+			raw, err := client.request(cmd.Context(), http.MethodPost, projectsPath(space.name), nil, map[string]string{"name": name}, &out)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已创建项目 %s（空间 %s）\n", out.Name, space.name)
 			return err
-		}
-		return printEnvs(cmd, projects)
+		},
 	}
-	if projectOnly {
-		var p cloudProject
-		if err = cloudRequest(ctx, "POST", c.projectsURL, map[string]string{"name": project}, &p); err != nil {
+	workspaceFlag(projectCreate)
+	addJSONFlag(projectCreate)
+	project.AddCommand(projectCreate)
+
+	projectList := &cobra.Command{
+		Use:   "list",
+		Short: "列出空间内的项目",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			var overview cloudOverview
+			raw, err := client.request(cmd.Context(), http.MethodGet, projectsPath(space.name), nil, nil, &overview)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "项目\t环境数\t就绪\t异常\t可创建环境")
+			for _, p := range overview.Projects {
+				ready, issues := 0, 0
+				for _, e := range p.Environments {
+					switch envEffectiveStatus(e) {
+					case "ready":
+						ready++
+					case "failed", "delete_failed", "unknown":
+						issues++
+					}
+				}
+				fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\n", p.Name, len(p.Environments), ready, issues, yesNo(p.CanCreateEnvironment))
+			}
+			return w.Flush()
+		},
+	}
+	workspaceFlag(projectList)
+	addJSONFlag(projectList)
+	project.AddCommand(projectList)
+
+	projectDelete := &cobra.Command{
+		Use:   "delete <项目>",
+		Short: "删除空项目（项目内无未删除环境时允许）",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := splitProjectTarget(args[0])
+			if err != nil {
+				return err
+			}
+			yes, _ := cmd.Flags().GetBool("yes")
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			if err := confirmAction(cmd, yes, fmt.Sprintf("确认删除项目 %s（空间 %s）？输入 y 确认: ", name, space.name)); err != nil {
+				return err
+			}
+			if _, err := client.request(cmd.Context(), http.MethodDelete, projectsPath(space.name)+"/"+url.PathEscape(name), nil, nil, nil); err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeJSONValue(cmd, map[string]any{"workspace": space.name, "project": name, "deleted": true})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已删除项目 %s（空间 %s）\n", name, space.name)
 			return err
-		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), p.Name, p.ID)
-		return err
+		},
 	}
-	target := args[0]
-	if op == "create" {
-		target = project
+	workspaceFlag(projectDelete)
+	projectDelete.Flags().Bool("yes", false, "跳过交互确认")
+	addJSONFlag(projectDelete)
+	project.AddCommand(projectDelete)
+
+	// 环境命令
+	envList := &cobra.Command{
+		Use:   "list",
+		Short: "查看环境、默认标记、目标集群和开通状态",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			var overview cloudOverview
+			raw, err := client.request(cmd.Context(), http.MethodGet, projectsPath(space.name), nil, nil, &overview)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			return printEnvs(cmd, overview.Projects)
+		},
 	}
-	p, e, err := c.lookup(ctx, target)
-	if err != nil {
-		return err
+	workspaceFlag(envList)
+	addJSONFlag(envList)
+	env.AddCommand(envList)
+
+	envShow := &cobra.Command{
+		Use:   "show <项目>/<环境>",
+		Short: "查看环境详情、诊断与当前账号能力",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			project, environment, err := splitEnvTarget(args[0])
+			if err != nil {
+				return err
+			}
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			var out cloudEnv
+			raw, err := client.request(cmd.Context(), http.MethodGet, envPath(space.name, project, environment), nil, nil, &out)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			return printEnvDetail(cmd, space.name, project, out)
+		},
 	}
-	endpoint := c.projectsURL + "/" + p.ID + "/environments"
-	var body any
-	if op == "create" {
-		cluster, _ := cmd.Flags().GetString("cluster")
-		if cluster == "" || len(c.name)+len(project)+len(name)+4 > 63 {
-			return errors.New("需要有效集群，组合后的 Namespace 不得超过 63 位")
-		}
-		body = map[string]string{"name": name, "cluster": cluster}
-	} else {
-		if e.External {
-			return errors.New("外部维护的环境不能制备")
-		}
-		if op == "retry" && e.Status != "failed" {
-			return errors.New("仅开通失败的环境可以重试")
-		}
-		if op == "provision" && e.Status == "failed" {
-			return errors.New("请使用 soulink env retry 重试失败的环境")
-		}
-		endpoint += "/" + e.ID + "/provision"
+	workspaceFlag(envShow)
+	addJSONFlag(envShow)
+	env.AddCommand(envShow)
+
+	envCreate := &cobra.Command{
+		Use:   "create <项目>/<环境>",
+		Short: "登记环境，名称创建后不可修改",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			project, environment, err := splitEnvTarget(args[0])
+			if err != nil {
+				return err
+			}
+			cluster, _ := cmd.Flags().GetString("cluster")
+			cluster = strings.TrimSpace(cluster)
+			if cluster == "" {
+				return usagef("请通过 --cluster 指定目标集群")
+			}
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			if len(space.name)+len(project)+len(environment)+4 > 63 {
+				return usagef("组合后的 Namespace 不得超过 63 位")
+			}
+			var out cloudEnv
+			raw, err := client.request(cmd.Context(), http.MethodPost, envsPath(space.name, project), nil, map[string]string{
+				"name":    environment,
+				"cluster": cluster,
+			}, &out)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			return printEnvs(cmd, []cloudProject{{Name: project, Environments: []cloudEnv{out}}})
+		},
 	}
-	var out cloudEnv
-	if err = cloudRequest(ctx, "POST", endpoint, body, &out); err != nil {
-		return err
+	workspaceFlag(envCreate)
+	envCreate.Flags().String("cluster", "", "目标集群")
+	_ = envCreate.MarkFlagRequired("cluster")
+	addJSONFlag(envCreate)
+	env.AddCommand(envCreate)
+
+	provisionLike := func(use, short string, retry bool) *cobra.Command {
+		cmd := &cobra.Command{
+			Use:   use,
+			Short: short,
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				project, environment, err := splitEnvTarget(args[0])
+				if err != nil {
+					return err
+				}
+				client, err := newCloudClient(cmd, defaultBase)
+				if err != nil {
+					return err
+				}
+				space, err := resolveWorkspace(cmd, client)
+				if err != nil {
+					return err
+				}
+				var current cloudEnv
+				if _, err := client.request(cmd.Context(), http.MethodGet, envPath(space.name, project, environment), nil, nil, &current); err != nil {
+					return err
+				}
+				if current.Source == "existing" {
+					return errors.New("已有 Namespace 绑定的环境不能制备")
+				}
+				if retry {
+					if current.Status != "failed" {
+						return errors.New("仅开通失败的环境可以重试")
+					}
+				} else if current.Status == "failed" {
+					return errors.New("请使用 `soulink env retry` 重试失败的环境")
+				}
+				var out cloudEnv
+				raw, err := client.request(cmd.Context(), http.MethodPost, envPath(space.name, project, environment)+"/provision", nil, nil, &out)
+				if err != nil {
+					return err
+				}
+				if wantJSON(cmd) {
+					return writeRawJSON(cmd, raw)
+				}
+				return printEnvs(cmd, []cloudProject{{Name: project, Environments: []cloudEnv{out}}})
+			},
+		}
+		workspaceFlag(cmd)
+		addJSONFlag(cmd)
+		return cmd
 	}
-	p.Environments = []cloudEnv{out}
-	return printEnvs(cmd, []cloudProject{p})
+	env.AddCommand(provisionLike("provision <项目>/<环境>", "申请开通，个人默认环境首次开通时自动选择集群", false))
+	env.AddCommand(provisionLike("retry <项目>/<环境>", "在原集群重试失败的环境", true))
+
+	envDelete := &cobra.Command{
+		Use:   "delete <项目>/<环境>",
+		Short: "异步删除环境（生产环境需 --confirm 等于环境名）",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			project, environment, err := splitEnvTarget(args[0])
+			if err != nil {
+				return err
+			}
+			confirm, _ := cmd.Flags().GetString("confirm")
+			yes, _ := cmd.Flags().GetBool("yes")
+			wait, _ := cmd.Flags().GetBool("wait")
+			if environment == "prod" || environment == "production" {
+				if confirm != environment {
+					return usagef("生产环境删除需要通过 `--confirm %s` 确认", environment)
+				}
+			} else if err := confirmAction(cmd, yes, fmt.Sprintf("确认删除环境 %s/%s？输入 y 确认: ", project, environment)); err != nil {
+				return err
+			}
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			q := url.Values{}
+			if confirm != "" {
+				q.Set("confirm", confirm)
+			}
+			var current cloudEnv
+			raw, err := client.request(cmd.Context(), http.MethodDelete, envPath(space.name, project, environment), q, nil, &current)
+			if err != nil {
+				return err
+			}
+			if wait {
+				deadline := time.Now().Add(cloudWaitTimeout)
+				for {
+					status := envEffectiveStatus(current)
+					if status == "deleted" {
+						break
+					}
+					if status == "delete_failed" {
+						reason := current.Reason
+						if reason == "" {
+							reason = "未返回原因"
+						}
+						return fmt.Errorf("环境删除失败：%s", reason)
+					}
+					if time.Now().After(deadline) {
+						return fmt.Errorf("等待环境删除超时（当前状态：%s）", envStatusLabel(status))
+					}
+					select {
+					case <-cmd.Context().Done():
+						return cmd.Context().Err()
+					case <-time.After(cloudPollInterval):
+					}
+					raw, err = client.request(cmd.Context(), http.MethodGet, envPath(space.name, project, environment), nil, nil, &current)
+					if err != nil {
+						return err
+					}
+				}
+				if wantJSON(cmd) {
+					return writeRawJSON(cmd, raw)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "环境 %s/%s 已删除\n", project, environment)
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			status := envEffectiveStatus(current)
+			if status == "deleted" {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "环境 %s/%s 已删除\n", project, environment)
+				return err
+			}
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "环境 %s/%s 删除已受理（当前状态：%s）\n", project, environment, envStatusLabel(status)); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "可使用 `soulink env show` 查看进度，或加 --wait 等待完成。")
+			return err
+		},
+	}
+	workspaceFlag(envDelete)
+	envDelete.Flags().String("confirm", "", "生产环境（prod / production）删除时需等于环境名")
+	envDelete.Flags().Bool("yes", false, "非生产环境跳过交互确认")
+	envDelete.Flags().Bool("wait", false, "轮询直到删除完成或失败")
+	addJSONFlag(envDelete)
+	env.AddCommand(envDelete)
 }

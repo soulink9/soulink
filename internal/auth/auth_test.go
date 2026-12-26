@@ -168,7 +168,7 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	out := &syncBuffer{}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Login(context.Background(), issuer, "soulink-cli", "https://tunnel.soulink.cam/", true, out)
+		_, err := Login(context.Background(), issuer, "soulink-cli", "https://tunnel.soulink.cam/", "https://cloud.soulink.cam/", true, out)
 		done <- err
 	}()
 	var loginURL string
@@ -211,12 +211,12 @@ func TestLoginLoopbackPKCE(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatalf("LoadCurrent: %+v, %v", s, err)
 	}
-	if s.AccessToken != "access-xyz" || s.RefreshToken != "refresh-xyz" || s.Email != "user@example.org" || s.Subject != "sub-1" || s.Name != "jason" || s.ServerTunnel != "https://tunnel.soulink.cam" {
+	if s.AccessToken != "access-xyz" || s.RefreshToken != "refresh-xyz" || s.Email != "user@example.org" || s.Subject != "sub-1" || s.Name != "jason" || s.ServerTunnel != "https://tunnel.soulink.cam" || s.ServerCloud != "https://cloud.soulink.cam" {
 		t.Fatalf("unexpected session: %+v", s)
 	}
 	p, _ := Path()
 	raw, _ := os.ReadFile(p)
-	if !strings.Contains(string(raw), "server_tunnel: https://tunnel.soulink.cam") || !strings.Contains(string(raw), "name: jason") {
+	if !strings.Contains(string(raw), "server_tunnel: https://tunnel.soulink.cam") || !strings.Contains(string(raw), "server_cloud: https://cloud.soulink.cam") || !strings.Contains(string(raw), "name: jason") {
 		t.Fatalf("auth.yaml fields wrong: %s", raw)
 	}
 	if s.RefreshUpdatedAt.IsZero() || time.Until(s.RefreshExpiresAt) < 719*time.Hour {
@@ -319,6 +319,23 @@ func TestLegacyFieldsAndDerivedTunnelServer(t *testing.T) {
 	s.ServerTunnel = "https://custom.example.com"
 	if got := s.TunnelServer(); got != "https://custom.example.com" {
 		t.Fatalf("recorded server should win, got %q", got)
+	}
+	if got := s.CloudServer(); got != "https://cloud.soulink.cam" {
+		t.Fatalf("derived CloudServer = %q", got)
+	}
+	for _, tc := range []struct{ issuer, want string }{
+		{"https://auth.soulink.cam", "https://cloud.soulink.cam"},
+		{"https://auth.overseas.example.com/", "https://cloud.overseas.example.com"},
+		{"https://auth.example.com:8443", "https://cloud.example.com:8443"},
+		{"http://127.0.0.1:8080", ""},
+	} {
+		if got := DeriveCloudServer(tc.issuer); got != tc.want {
+			t.Errorf("DeriveCloudServer(%q) = %q, want %q", tc.issuer, got, tc.want)
+		}
+	}
+	s.ServerCloud = "https://custom-cloud.example.com"
+	if got := s.CloudServer(); got != "https://custom-cloud.example.com" {
+		t.Fatalf("recorded CloudServer should win, got %q", got)
 	}
 }
 

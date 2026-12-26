@@ -43,8 +43,9 @@ type tokenResponse struct {
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
 // Login 通过浏览器授权码 + PKCE（本机回环回调）向 issuer 登录，保存并返回会话。
-// server 是登录后记录的默认服务入口；为空时由 issuer（auth.X → tunnel.X）推导。
-func Login(ctx context.Context, issuer, clientID, server string, noBrowser bool, out io.Writer) (*Session, error) {
+// server 与 cloudServer 分别是登录后记录的 Tunnel / Cloud 入口；为空时按 issuer
+// （auth.X → tunnel.X / cloud.X）推导。
+func Login(ctx context.Context, issuer, clientID, server, cloudServer string, noBrowser bool, out io.Writer) (*Session, error) {
 	issuer = normalizeIssuer(issuer)
 	if clientID == "" {
 		clientID = DefaultClientID
@@ -141,10 +142,15 @@ func Login(ctx context.Context, issuer, clientID, server string, noBrowser bool,
 	if server == "" {
 		server = DeriveTunnelServer(issuer)
 	}
+	cloudServer = strings.TrimRight(strings.TrimSpace(cloudServer), "/")
+	if cloudServer == "" {
+		cloudServer = DeriveCloudServer(issuer)
+	}
 	sess := &Session{
 		Issuer:             issuer,
 		ClientID:           clientID,
 		ServerTunnel:       server,
+		ServerCloud:        cloudServer,
 		AccessToken:        tr.AccessToken,
 		RefreshToken:       tr.RefreshToken,
 		IDToken:            tr.IDToken,

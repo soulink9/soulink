@@ -34,6 +34,7 @@ type Session struct {
 	Name               string    `yaml:"name,omitempty"`
 	Email              string    `yaml:"email,omitempty"`
 	ServerTunnel       string    `yaml:"server_tunnel,omitempty"`
+	ServerCloud        string    `yaml:"server_cloud,omitempty"`
 	AccessToken        string    `yaml:"access_token"`
 	RefreshToken       string    `yaml:"refresh_token,omitempty"`
 	IDToken            string    `yaml:"id_token,omitempty"`
@@ -93,9 +94,30 @@ func (s *Session) TunnelServer() string {
 	return DeriveTunnelServer(s.Issuer)
 }
 
+// CloudServer 返回该会话对应的 Cloud 入口：优先登录时记录的 server_cloud，
+// 否则按 issuer 的 auth.<域名> → cloud.<域名> 约定推导；无法推导时返回空。
+func (s *Session) CloudServer() string {
+	if s == nil {
+		return ""
+	}
+	if s.ServerCloud != "" {
+		return s.ServerCloud
+	}
+	return DeriveCloudServer(s.Issuer)
+}
+
 // DeriveTunnelServer 从身份服务 issuer 推导同部署的 Tunnel 入口（auth.X → tunnel.X）。
 // 非 auth.<域名> 形式的 issuer 返回空，由调用方用显式 --server 或内置默认兜底。
 func DeriveTunnelServer(issuer string) string {
+	return deriveServiceServer(issuer, "tunnel.")
+}
+
+// DeriveCloudServer 从身份服务 issuer 推导同部署的 Cloud 入口（auth.X → cloud.X）。
+func DeriveCloudServer(issuer string) string {
+	return deriveServiceServer(issuer, "cloud.")
+}
+
+func deriveServiceServer(issuer, targetPrefix string) string {
 	u, err := url.Parse(strings.TrimSpace(issuer))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
@@ -104,7 +126,7 @@ func DeriveTunnelServer(issuer string) string {
 	if !strings.HasPrefix(strings.ToLower(host), "auth.") {
 		return ""
 	}
-	out := "tunnel." + host[len("auth."):]
+	out := targetPrefix + host[len("auth."):]
 	if u.Port() != "" {
 		out += ":" + u.Port()
 	}

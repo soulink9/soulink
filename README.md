@@ -61,8 +61,8 @@ soulink http 3000 --subdomain myapp
 ```
 
 - 默认登录身份服务：`https://auth.soulink.cam`，走 OAuth2 授权码 + PKCE，本机回环回调 `127.0.0.1:53682`。
-- 登录默认使用并记录 Tunnel 入口 `https://tunnel.soulink.cam`；后续未显式指定 `--server` 时自动沿用。
-- 凭据保存在 `~/.soulink/auth.yaml`（权限 `0600`），access token 临期自动用 refresh token 刷新，无需手工管理令牌。
+- 登录默认使用并记录 Tunnel 入口 `https://tunnel.soulink.cam` 与 Cloud 入口 `https://cloud.soulink.cam`；后续未显式指定 `--server` / `--cloud-server` 时自动沿用。
+- 凭据保存在 `~/.soulink/auth.yaml`（权限 `0600`），access token 临期自动用 refresh token 刷新，无需手工管理令牌；`soulink env` 等 Cloud 命令也直接复用该登录会话。
 - 控制台 UI：<https://tunnel.soulink.cam>，可查看隧道、实时用量与当前配额。
 
 ### 方式 B：免登录 guest（临时分享）
@@ -82,7 +82,7 @@ soulink http 3000
 ```bash
 soulink auth login        # 登录；可传 issuer，或用 --server 指定本次记录的 Tunnel 入口
 soulink login             # 与 auth login 等价的快捷命令
-soulink auth status       # 查看当前账号、sub、Tunnel 入口与令牌状态
+soulink auth status       # 查看当前账号、sub、Tunnel / Cloud 入口与令牌状态
 soulink auth logout       # 吊销 refresh token 并在本地清除凭据
 ```
 
@@ -90,16 +90,16 @@ soulink auth logout       # 吊销 refresh token 并在本地清除凭据
 
 - 用户名 `name`（如 `jason`，来自 JWT 的 `preferred_username` / `name`）
 - 邮箱与 `sub`（Casdoor 用户唯一 ID）
-- Tunnel 入口（`auth.yaml` 中的 `server_tunnel`）
+- Tunnel 与 Cloud 入口（`auth.yaml` 中的 `server_tunnel`、`server_cloud`）
 - access token 有效期，以及 refresh token 的有效期与更新时间
 
-会话文件 `~/.soulink/auth.yaml` 记录 `sub`、`name`、`email`、`server_tunnel`、
+会话文件 `~/.soulink/auth.yaml` 记录 `sub`、`name`、`email`、`server_tunnel`、`server_cloud`、
 access/refresh token 及其过期与更新时间；最后一次 `logout` 后会删除该文件。
 
 - 请求前若 access token 临近过期会自动刷新；服务端返回 401 时会强制刷新并重试一次。
 - refresh token 刷新后在文件锁内轮换保存，避免多进程并发刷新互相覆盖。
 - 无浏览器环境：`soulink auth login --no-browser` 打印授权链接自行完成；远程机器上需把 `53682` 端口转发到本机。
-- 多部署实例：使用 `soulink auth login <issuer>` 搭配 `--server <tunnel入口>`（或环境变量 `SOULINK_AUTH_SERVER`），或使用 `https://auth.<域名>` 形式的 issuer 自动推导 `https://tunnel.<域名>`。
+- 多部署实例：使用 `soulink auth login <issuer>` 搭配 `--server <tunnel入口>`、`--cloud-server <cloud入口>`（Tunnel 也可用环境变量 `SOULINK_AUTH_SERVER`），或使用 `https://auth.<域名>` 形式的 issuer 自动推导 `https://tunnel.<域名>` 与 `https://cloud.<域名>`。
 - 如登录过期或凭据被吊销，重新执行 `soulink auth login` 即可。
 
 可用环境变量：`SOULINK_AUTH_ISSUER`、`SOULINK_AUTH_CLIENT_ID`、`SOULINK_AUTH_SERVER`。
@@ -153,19 +153,55 @@ soulink config unset token
 `proto/` 是客户端与服务端共享的协议契约包（握手 DTO + wsconn 适配器），
 服务端以 Go module 方式引用本仓库。
 
-## Cloud 环境管理（开发版，尚未发布）
+## Cloud 环境管理
 
-通过安全方式将独立 Cloud API 令牌注入 `SOULINK_CLOUD_TOKEN`。这些命令不使用 Tunnel 的登录令牌。默认访问个人空间，`--workspace` 接受团队空间的固定名称。项目和环境名只能包含小写字母、数字、内部短横线，创建后不可修改。
+Cloud 命令默认复用 `soulink auth login` 的登录会话（自动续期），无需再手工配置令牌；CI/脚本可设置 `SOULINK_CLOUD_TOKEN`（以 `slc_` 开头的独立 Cloud API 令牌）。设置该变量时只使用它，令牌失效直接报错、不回退登录会话。
+
+Cloud 地址优先级：`--cloud-server` > `SOULINK_CLOUD_SERVER` > 登录会话记录的 `server_cloud`（`https://auth.<域名>` 自动推导 `https://cloud.<域名>`）> 内置 `https://cloud.soulink.cam`。使用登录会话时，目标 Cloud 地址必须与登录会话记录一致，避免把登录令牌发往其他地址。默认访问个人空间，`--workspace` 接受团队空间名称；项目、环境、空间名称限 1–57 位小写字母、数字或内部短横线，创建后不可修改。
+
+### 环境与项目
 
 ```bash
-soulink env list
-soulink env provision personal/default
-soulink project create proj1 --workspace wk1
-soulink env create proj1/test --workspace wk1 --cluster local
-soulink env provision proj1/test --workspace wk1
-soulink env list --workspace wk1
+soulink env list [--json]
+soulink env show proj1/test --workspace wk1 [--json]
+soulink project list --workspace wk1 [--json]
+soulink project create proj1 --workspace wk1 [--json]
+soulink env create proj1/test --workspace wk1 --cluster local [--json]
+soulink env provision proj1/test --workspace wk1 [--json]
+soulink env retry proj1/test --workspace wk1 [--json]
+soulink env delete proj1/test --workspace wk1 --yes [--wait] [--json]
+soulink env delete proj1/prod --workspace wk1 --confirm prod --wait
+soulink project delete empty --workspace wk1 --yes
 ```
 
-个人默认环境首次申请时由服务端分配集群。候选不表示已预留。普通环境的 create 只登记目标。provision 会申请占用一个环境名额，返回 provisioning 表示已受理。只有 failed 状态可使用 `soulink env retry proj1/test --workspace wk1` 在原集群重试。
+- 个人默认环境首次申请时由服务端自动选择集群；候选不表示已预留。
+- 普通环境 `create` 只登记目标集群；`provision` 申请占用环境名额，返回“开通中”表示已受理。
+- 仅失败状态可使用 `soulink env retry` 在原集群重试。
+- `env delete` 为异步删除，默认只返回“待删除/删除中”；`--wait` 轮询至“已删除”或“删除失败”（默认最长 5 分钟）。非生产环境需交互确认或 `--yes`；`prod` / `production` 必须使用 `--confirm <环境名>`。个人默认环境与受保护环境会被服务端拒绝。
+- `project delete` 仅在项目内无未删除环境时允许，不会级联删除环境；非交互需 `--yes`。
 
-环境 ready 后可执行 `soulink env kubeconfig personal/default` 或 `soulink env kubeconfig proj1/test --workspace wk1`，将标准输出保存到独立文件。该命令不会修改本机默认配置。kubectl 调用 soulink 获取短期凭据时仍需 Cloud 令牌。原有 sl- 环境配置继续可用，u- 和 e- 环境需配套支持命名校验的 Cloud 服务端。
+### 账号、空间与令牌
+
+```bash
+soulink workspace list [--json]
+soulink whoami [--json]
+soulink token list [--json]
+soulink token create laptop [--json]
+soulink token revoke <令牌ID> --yes [--json]
+```
+
+- `workspace list` 列出可访问的个人与团队空间；`whoami` 展示当前登录账号。
+- API 令牌有效期 180 天，明文仅在 `token create` 响应中显示一次；空间与令牌列表通过光标自动翻页，`--json` 输出 `{"items":[...]}`。`token revoke` 立即生效，非交互需 `--yes`。
+
+### kubeconfig
+
+```bash
+soulink env kubeconfig personal/default > soulink-personal.yaml
+soulink env kubeconfig proj1/test --workspace wk1 > soulink-wk1.yaml
+```
+
+命令只向标准输出写原生 kubeconfig，不修改本机默认配置；其中内嵌 Cloud 地址、空间/项目/环境名称，kubectl 通过 `soulink auth kube-token` 获取短期凭据。推荐先执行 `soulink auth login`，此后 kubectl 无需额外提供令牌；若使用 `SOULINK_CLOUD_TOKEN`，该变量需同时存在于 kubectl 进程环境中。Cloud 按名称定位环境，旧版基于 UUID 的 kubeconfig 请重新生成。
+
+### 输出与退出码
+
+默认输出人类可读表格或键值；加 `--json` 时 stdout 仅输出 JSON（单对象为原始响应，列表/分页命令为 `{"items":[...]}`）。错误统一输出中文提示。退出码：`0` 成功、`1` 请求或服务失败、`2` 用法/确认错误、`3` 未认证或无权限、`4` 不存在或冲突。

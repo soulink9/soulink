@@ -1,105 +1,232 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
-
-	"github.com/spf13/cobra"
+	"time"
 )
 
-func TestNamedSessionBinding(t *testing.T) {
-	const id = "12345678-1234-4567-8123-123456789abc"
-	personal := true
-	a := kubeAccess{Workspace: "jason", Project: "personal", Environment: "default", PersonalDefault: &personal, Namespace: "u-jason"}
-	if !a.matches(id, id) || !a.matches(id, "personal/default") || a.matches(id, "other/default") {
-		t.Fatal("personal binding")
-	}
-	a.Namespace = "u-other"
-	if a.matches(id, id) {
-		t.Fatal("foreign namespace")
-	}
-	personal = false
-	a.Namespace = "e-jason-personal-default"
-	if !a.matches(id, id) {
-		t.Fatal("project binding")
-	}
-	a.PersonalDefault = nil
-	if a.matches(id, id) {
-		t.Fatal("missing binding")
-	}
+func fastCloudPoll(t *testing.T) {
+	t.Helper()
+	oldInterval, oldTimeout := cloudPollInterval, cloudWaitTimeout
+	cloudPollInterval = 5 * time.Millisecond
+	cloudWaitTimeout = 300 * time.Millisecond
+	t.Cleanup(func() {
+		cloudPollInterval, cloudWaitTimeout = oldInterval, oldTimeout
+	})
 }
 
-func TestCloudEnvironmentCommands(t *testing.T) {
-	const personal = "11111111-1111-4111-8111-111111111111"
-	const team = "22222222-2222-4222-8222-222222222222"
-	const project = "33333333-3333-4333-8333-333333333333"
-	const eid = "44444444-4444-4444-8444-444444444444"
-	const path = "/v1/workspaces/" + team + "/projects"
-	const envpath = path + "/" + project + "/environments"
-	t.Setenv("SOULINK_CLOUD_TOKEN", "slc_fixture")
+func TestProjectAndEnvCommands(t *testing.T) {
+	cloudTestEnv(t)
+	t.Setenv(envCloudToken, "slc_fixture")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer slc_fixture" {
 			t.Error("auth")
-			w.WriteHeader(401)
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		switch r.Method + " " + r.URL.RequestURI() {
+		key := r.Method + " " + r.URL.Path
+		switch key {
 		case "GET /v1/workspaces":
-			fmt.Fprintf(w, `{"items":[{"id":%q,"name":"alice","kind":"personal"}],"next_cursor":%q}`, personal, personal)
-		case "GET /v1/workspaces?cursor=" + personal:
-			fmt.Fprintf(w, `{"items":[{"id":%q,"name":"wk1","kind":"team"}]}`, team)
-		case "GET /v1/workspaces/" + personal + "/projects":
-			fmt.Fprint(w, `{"projects":[{"name":"personal","environments":[{"name":"default","personal_default":true,"suggested_cluster":"west","status":"planned"}]}]}`)
-		case "GET " + path:
-			fmt.Fprintf(w, `{"projects":[{"name":"proj1","id":%q,"environments":[{"name":"test","id":%q,"cluster":"local","status":"failed"}]}]}`, project, eid)
-		case "POST " + path:
-			fmt.Fprintf(w, `{"name":"proj1","id":%q}`, project)
-		case "POST " + envpath:
-			var b struct{ Name, Cluster string }
-			if json.NewDecoder(r.Body).Decode(&b) != nil || b.Name != "test" || b.Cluster != "local" {
-				t.Error("create body")
+			if r.URL.Query().Get("cursor") == "" {
+				fmt.Fprint(w, `{"items":[{"name":"alice","kind":"personal","owner_id":"u1","state":"active"}],"next_cursor":"alice"}`)
+			} else {
+				fmt.Fprint(w, `{"items":[{"name":"wk1","kind":"team","owner_id":"u2","state":"active"}],"next_cursor":null}`)
 			}
+		case "GET /v1/workspaces/alice/projects":
+			fmt.Fprint(w, `{"projects":[{"name":"personal","environments":[{"name":"default","personal_default":true,"suggested_cluster":"west","status":"planned"}]}]}`)
+		case "GET /v1/workspaces/wk1/projects":
+			fmt.Fprint(w, `{"projects":[{"name":"proj1","can_create_environment":true,"environments":[{"name":"test","cluster":"local","status":"failed","namespace":"e-wk1-proj1-test"},{"name":"ready-env","cluster":"local","status":"ready","observed_status":"ready","namespace":"e-wk1-proj1-ready-env"}]},{"name":"empty","can_create_environment":true,"environments":[]}]}`)
+		case "POST /v1/workspaces/wk1/projects":
+			fmt.Fprint(w, `{"name":"proj1","environments":[]}`)
+		case "POST /v1/workspaces/wk1/projects/proj1/environments":
 			fmt.Fprint(w, `{"name":"test","cluster":"local","status":"planned"}`)
-		case "POST " + envpath + "/" + eid + "/provision":
-			fmt.Fprint(w, `{"name":"test","namespace":"e-wk1-proj1-test","cluster":"local","status":"provisioning"}`)
+		case "GET /v1/workspaces/wk1/projects/proj1/environments/test":
+			fmt.Fprint(w, `{"name":"test","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-test","status":"failed","observed_status":"failed","cluster_state":"online","spec":"small","quota":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648},"can":{"read_resources":true,"read_logs":false,"manage_resources":false,"admin_namespace":false,"retry":true,"delete":true},"diagnostics":{"step":"namespace","attempts":2,"lease_active":false,"retryable":true},"created_at":"2026-12-20T08:00:00Z","last_sync_at":"2026-12-20T08:05:00Z","reason":"执行失败"}`)
+		case "GET /v1/workspaces/wk1/projects/proj1/environments/ready-env":
+			fmt.Fprint(w, `{"name":"ready-env","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-ready-env","status":"ready","observed_status":"ready"}`)
+		case "POST /v1/workspaces/wk1/projects/proj1/environments/test/provision",
+			"POST /v1/workspaces/wk1/projects/proj1/environments/ready-env/provision":
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/wk1/projects/proj1/environments/"), "/provision")
+			fmt.Fprintf(w, `{"name":%q,"namespace":"e-wk1-proj1-%s","cluster":"local","status":"provisioning"}`, name, name)
+		case "DELETE /v1/workspaces/wk1/projects/proj1/environments/test":
+			fmt.Fprint(w, `{"name":"test","cluster":"local","namespace":"e-wk1-proj1-test","status":"deletion_pending"}`)
+		case "DELETE /v1/workspaces/wk1/projects/empty":
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /v1/workspaces/wk1/projects/proj1":
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"code":"project_not_empty","message":"Conflict","request_id":"r1"}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":"not_found","message":"Not Found","request_id":"r1"}`)
 		}
 	}))
 	defer srv.Close()
-	for _, tc := range []struct {
-		args, want string
-		fail       bool
+
+	longTarget := strings.Repeat("a", 40) + "/" + strings.Repeat("b", 40)
+	cases := []struct {
+		args []string
+		want string
+		fail bool
+		code int
 	}{
-		{"env list", "候选 west", false}, {"env list --workspace wk1", "failed", false},
-		{"project create proj1 --workspace wk1", project, false},
-		{"env create proj1/test --workspace wk1 --cluster local", "planned", false},
-		{"env provision proj1/test --workspace wk1", "retry", true},
-		{"env retry proj1/test --workspace wk1", "e-wk1-proj1-test", false},
-		{"env create proj1/test", "cluster", true}, {"project create Bad", "名称", true},
-		{"env list --workspace missing", "未找到", true}, {"env list --workspace=", "空间名称", true},
-		{"env --help", "provision", false}, {"__complete env pr", "provision", false},
-	} {
-		t.Run(tc.args, func(t *testing.T) {
-			root := &cobra.Command{Use: "soulink", SilenceErrors: true, SilenceUsage: true}
-			addCloudCommands(root, nil, srv.URL+"/v1/kube-sessions")
-			var out bytes.Buffer
-			root.SetOut(&out)
-			root.SetErr(&out)
-			root.SetArgs(strings.Fields(tc.args))
-			err := root.Execute()
+		{[]string{"env", "list"}, "候选 west", false, 0},
+		{[]string{"env", "list", "--workspace", "wk1"}, "失败", false, 0},
+		{[]string{"env", "list", "--workspace", "wk1", "--json"}, `"projects"`, false, 0},
+		{[]string{"project", "list", "--workspace", "wk1"}, "empty", false, 0},
+		{[]string{"project", "list", "--workspace", "wk1", "--json"}, `"name": "empty"`, false, 0},
+		{[]string{"project", "create", "proj1", "--workspace", "wk1"}, "已创建项目 proj1", false, 0},
+		{[]string{"project", "create", "Bad"}, "名称", true, exitUsage},
+		{[]string{"env", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local"}, "待开通", false, 0},
+		{[]string{"env", "create", "proj1/test", "--workspace", "wk1"}, "cluster", true, exitUsage},
+		{[]string{"env", "create", longTarget, "--workspace", "wk1", "--cluster", "local"}, "Namespace", true, exitUsage},
+		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "e-wk1-proj1-test", false, 0},
+		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "查看资源=是", false, 0},
+		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "步骤 namespace", false, 0},
+		{[]string{"env", "show", "proj1/test", "--workspace", "wk1", "--json"}, `"observed_status": "failed"`, false, 0},
+		{[]string{"env", "provision", "proj1/test", "--workspace", "wk1"}, "env retry", true, exitFailure},
+		{[]string{"env", "provision", "proj1/ready-env", "--workspace", "wk1"}, "开通中", false, 0},
+		{[]string{"env", "retry", "proj1/ready-env", "--workspace", "wk1"}, "仅开通失败", true, exitFailure},
+		{[]string{"env", "retry", "proj1/test", "--workspace", "wk1"}, "开通中", false, 0},
+		{[]string{"env", "delete", "proj1/test", "--workspace", "wk1"}, "--yes", true, exitUsage},
+		{[]string{"env", "delete", "proj1/test", "--workspace", "wk1", "--yes"}, "待删除", false, 0},
+		{[]string{"project", "delete", "proj1", "--workspace", "wk1", "--yes"}, "项目内仍有未删除的环境", true, exitConflict},
+		{[]string{"project", "delete", "empty", "--workspace", "wk1"}, "--yes", true, exitUsage},
+		{[]string{"project", "delete", "empty", "--workspace", "wk1", "--yes"}, "已删除项目 empty", false, 0},
+		{[]string{"env", "list", "--workspace", "missing"}, "未找到", true, exitConflict},
+		{[]string{"env", "list", "--workspace="}, "空间名称", true, exitUsage},
+		{[]string{"env", "--help"}, "delete", false, 0},
+		{[]string{"env", "--help"}, "show", false, 0},
+		{[]string{"__complete", "env", "pr"}, "provision", false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			out, err := runCloud(t, srv.URL, tc.args...)
 			if err != nil {
-				out.WriteString(err.Error())
+				out += err.Error()
 			}
-			if (err != nil) != tc.fail || !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "slc_fixture") {
-				t.Fatalf("%v %s", err, out.String())
+			if (err != nil) != tc.fail || !strings.Contains(out, tc.want) || strings.Contains(out, "slc_fixture") {
+				t.Fatalf("err=%v code=%d out=%s", err, exitCodeOf(err), out)
+			}
+			if tc.fail && exitCodeOf(err) != tc.code {
+				t.Fatalf("exit code = %d, want %d (err=%v)", exitCodeOf(err), tc.code, err)
 			}
 		})
 	}
+}
+
+func TestEnvDeleteProductionConfirmation(t *testing.T) {
+	cloudTestEnv(t)
+	t.Setenv(envCloudToken, "slc_fixture")
+	var deletes, gotConfirm atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces":
+			fmt.Fprint(w, `{"items":[{"name":"alice","kind":"personal"}],"next_cursor":null}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/workspaces/alice/projects/app/environments/prod":
+			deletes.Add(1)
+			if r.URL.Query().Get("confirm") == "prod" {
+				gotConfirm.Add(1)
+			}
+			fmt.Fprint(w, `{"name":"prod","cluster":"local","namespace":"e-alice-app-prod","status":"deletion_pending"}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	for _, args := range [][]string{
+		{"env", "delete", "app/prod"},
+		{"env", "delete", "app/prod", "--confirm", "other"},
+	} {
+		_, err := runCloud(t, srv.URL, args...)
+		if err == nil || exitCodeOf(err) != exitUsage || !strings.Contains(err.Error(), "--confirm prod") {
+			t.Fatalf("args=%v err=%v code=%d", args, err, exitCodeOf(err))
+		}
+	}
+	if deletes.Load() != 0 {
+		t.Fatalf("delete request sent without valid confirm: %d", deletes.Load())
+	}
+	out, err := runCloud(t, srv.URL, "env", "delete", "app/prod", "--confirm", "prod")
+	if err != nil || !strings.Contains(out, "待删除") {
+		t.Fatalf("err=%v out=%s", err, out)
+	}
+	if deletes.Load() != 1 || gotConfirm.Load() != 1 {
+		t.Fatalf("deletes=%d confirm=%d", deletes.Load(), gotConfirm.Load())
+	}
+}
+
+func TestEnvDeleteWait(t *testing.T) {
+	cloudTestEnv(t)
+	t.Setenv(envCloudToken, "slc_fixture")
+
+	newServer := func(getStatus func(call int32) string) (*httptest.Server, *atomic.Int32) {
+		var gets atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces":
+				fmt.Fprint(w, `{"items":[{"name":"alice","kind":"personal"}],"next_cursor":null}`)
+			case r.Method == http.MethodDelete && r.URL.Path == "/v1/workspaces/alice/projects/app/environments/dev":
+				if r.URL.Query().Get("confirm") != "" {
+					t.Error("unexpected confirm query")
+				}
+				fmt.Fprint(w, `{"name":"dev","cluster":"local","namespace":"e-alice-app-dev","status":"deletion_pending"}`)
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces/alice/projects/app/environments/dev":
+				status := getStatus(gets.Add(1))
+				fmt.Fprintf(w, `{"name":"dev","cluster":"local","namespace":"e-alice-app-dev","status":%q,"observed_status":%q,"reason":"Namespace 回收失败"}`, status, status)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		return srv, &gets
+	}
+
+	t.Run("success with json", func(t *testing.T) {
+		fastCloudPoll(t)
+		srv, gets := newServer(func(call int32) string {
+			if call == 1 {
+				return "deleting"
+			}
+			return "deleted"
+		})
+		defer srv.Close()
+		out, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, `"status": "deleted"`) || !strings.Contains(out, `"name": "dev"`) {
+			t.Fatalf("unexpected json: %s", out)
+		}
+		if gets.Load() != 2 {
+			t.Fatalf("gets = %d, want 2", gets.Load())
+		}
+	})
+
+	t.Run("failure", func(t *testing.T) {
+		fastCloudPoll(t)
+		srv, _ := newServer(func(int32) string { return "delete_failed" })
+		defer srv.Close()
+		_, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait")
+		if err == nil || exitCodeOf(err) != exitFailure || !strings.Contains(err.Error(), "环境删除失败：Namespace 回收失败") {
+			t.Fatalf("err=%v code=%d", err, exitCodeOf(err))
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		fastCloudPoll(t)
+		cloudWaitTimeout = 20 * time.Millisecond
+		srv, _ := newServer(func(int32) string { return "deleting" })
+		defer srv.Close()
+		_, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait")
+		if err == nil || !strings.Contains(err.Error(), "等待环境删除超时") {
+			t.Fatalf("err=%v", err)
+		}
+	})
 }

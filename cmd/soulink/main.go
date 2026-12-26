@@ -78,14 +78,14 @@ func newRootCmd() *cobra.Command {
 	tunnelHTTP, _ := newHTTPCmd(tunnel)
 	tunnel.AddCommand(tunnelHTTP)
 	root.AddCommand(tunnel)
-	addCloudCommands(root, authCmd, cloudAPI)
+	addCloudCommands(root, authCmd, defaultCloudBase)
 	return root
 }
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(exitCodeOf(err))
 	}
 }
 

@@ -48,8 +48,9 @@ Soulink Tunnel 账号（默认服务入口 https://tunnel.soulink.cam）。令�
 ~/.soulink/auth.yaml（0600），后续自动用 refresh token 续期，无需重复登录。
 
 登录成功后记录账号的用户名（name，如 jason）、sub（Casdoor 用户唯一 ID）、refresh token
-更新时间/过期时间，以及本次登录对应的 Tunnel 入口（server_tunnel）；后续 soulink http 未显式
-指定 --server 时优先使用该入口。
+更新时间/过期时间，以及本次登录对应的 Tunnel / Cloud 入口（server_tunnel、server_cloud）；
+后续 soulink http 未显式指定 --server 时优先使用 Tunnel 入口，soulink env 等 Cloud 命令
+未显式指定 --cloud-server 时优先使用 Cloud 入口，并复用该登录会话访问 Cloud。
 
 可用环境变量：SOULINK_AUTH_ISSUER、SOULINK_AUTH_CLIENT_ID、SOULINK_AUTH_SERVER。`,
 		Args: cobra.MaximumNArgs(1),
@@ -70,7 +71,7 @@ Soulink Tunnel 账号（默认服务入口 https://tunnel.soulink.cam）。令�
 			if server == "" {
 				server = os.Getenv(envAuthServer)
 			}
-			sess, err := auth.Login(cmd.Context(), issuer, clientID, server, noBrowser, cmd.OutOrStdout())
+			sess, err := auth.Login(cmd.Context(), issuer, clientID, server, cloudServerOverride(cmd), noBrowser, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}
@@ -80,6 +81,9 @@ Soulink Tunnel 账号（默认服务入口 https://tunnel.soulink.cam）。令�
 			writeAccountLines(out, sess)
 			if srv := sess.TunnelServer(); srv != "" {
 				fmt.Fprintf(out, "  tunnel  %s\n", srv)
+			}
+			if srv := sess.CloudServer(); srv != "" {
+				fmt.Fprintf(out, "  cloud   %s\n", srv)
 			}
 			fmt.Fprintf(out, "  凭据  %s\n", p)
 			fmt.Fprintf(out, "  access  有效至 %s\n", formatAuthTime(sess.ExpiresAt))
@@ -117,6 +121,9 @@ func newAuthStatusCmd() *cobra.Command {
 			writeAccountLines(out, s)
 			if srv := s.TunnelServer(); srv != "" {
 				fmt.Fprintf(out, "  tunnel  %s\n", srv)
+			}
+			if srv := s.CloudServer(); srv != "" {
+				fmt.Fprintf(out, "  cloud   %s\n", srv)
 			}
 			fmt.Fprintf(out, "  凭据  %s\n", p)
 			fmt.Fprintf(out, "  access  %s（%s）\n", state, formatAuthTime(s.ExpiresAt))
