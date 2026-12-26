@@ -17,6 +17,13 @@ func newHTTPCmd(root *cobra.Command) (*cobra.Command, func(cmd *cobra.Command, a
 	var opts client.Options
 	run := func(cmd *cobra.Command, args []string) error {
 		opts.Target = args[0]
+		// 规范参数优先于旧别名 --server / --token。
+		if v := flagString(cmd, "tunnel-server"); v != "" {
+			opts.Server = v
+		}
+		if v := flagString(cmd, "tunnel-token"); v != "" {
+			opts.Token = v
+		}
 		if err := resolveDefaults(&opts); err != nil {
 			return err
 		}
@@ -40,13 +47,14 @@ func newHTTPCmd(root *cobra.Command) (*cobra.Command, func(cmd *cobra.Command, a
 本地服务若因 Host/Origin 白名单拒绝请求（如「Host 不被允许」「Origin 不被允许」），
 加 --rewrite-host 把 Host 头改写为目标地址，并删除 Origin 与 Referer 头。
 
-参数优先级：--server/--token flag > SOULINK_SERVER/SOULINK_TOKEN 环境变量 >
+参数优先级：--tunnel-server/--tunnel-token > --server/--token >
+SOULINK_TUNNEL_SERVER/SOULINK_TUNNEL_TOKEN > SOULINK_SERVER/SOULINK_TOKEN >
 ~/.soulink/config.yaml（soulink config set 写入）> 已保存的 OIDC 登录会话 > 内置默认。`,
 		Args: cobra.ExactArgs(1),
 		RunE: run,
 	}
-	cmd.Flags().StringVar(&opts.Server, "server", "", "tunnel address (default: env/config file, else built-in)")
-	cmd.Flags().StringVar(&opts.Token, "token", "", "access token (default: env/config file, else OIDC login, else guest)")
+	cmd.Flags().StringVar(&opts.Server, "server", "", "tunnel address（兼容别名，优先用 --tunnel-server）")
+	cmd.Flags().StringVar(&opts.Token, "token", "", "access token（兼容别名，优先用 --tunnel-token）")
 	cmd.Flags().StringVar(&opts.Subdomain, "subdomain", "", "requested subdomain (registered users only)")
 	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "skip TLS verification for wss")
 	cmd.Flags().BoolVar(&opts.RewriteHost, "rewrite-host", false, "rewrite Host header to the target address and strip Origin/Referer (for local services rejecting public Host/Origin)")

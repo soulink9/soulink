@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/soulink9/soulink/internal/auth"
+	"github.com/soulink9/soulink/internal/config"
 )
 
 // 固定退出码：0 成功、1 请求/服务失败、2 用法错误、3 未认证/无权限、4 不存在/冲突。
@@ -142,24 +143,43 @@ type cloudClient struct {
 	http  *http.Client
 }
 
-// cloudServerOverride 读取 --cloud-server（根命令持久参数，子命令与 root 均可命中）。
-func cloudServerOverride(cmd *cobra.Command) string {
+// flagString 读取指定 flag 的非空字符串值；兼容持久参数与根级参数。
+func flagString(cmd *cobra.Command, name string) string {
 	if cmd == nil {
 		return ""
 	}
-	if f := cmd.Flags().Lookup("cloud-server"); f != nil {
-		if v, err := cmd.Flags().GetString("cloud-server"); err == nil {
+	if f := cmd.Flags().Lookup(name); f != nil {
+		if v, err := cmd.Flags().GetString(name); err == nil && v != "" {
+			return v
+		}
+	}
+	if f := cmd.InheritedFlags().Lookup(name); f != nil {
+		if v, err := cmd.InheritedFlags().GetString(name); err == nil && v != "" {
 			return v
 		}
 	}
 	if r := cmd.Root(); r != nil {
-		if f := r.PersistentFlags().Lookup("cloud-server"); f != nil {
-			if v, err := r.PersistentFlags().GetString("cloud-server"); err == nil {
+		if f := r.PersistentFlags().Lookup(name); f != nil {
+			if v, err := r.PersistentFlags().GetString(name); err == nil && v != "" {
+				return v
+			}
+		}
+		if f := r.Flags().Lookup(name); f != nil {
+			if v, err := r.Flags().GetString(name); err == nil && v != "" {
 				return v
 			}
 		}
 	}
 	return ""
+}
+
+// cloudServerOverride 读取 --cloud-server（根命令持久参数，子命令与 root 均可命中）。
+func cloudServerOverride(cmd *cobra.Command) string {
+	return flagString(cmd, "cloud-server")
+}
+
+func validCloudToken(token string) bool {
+	return strings.HasPrefix(token, "slc_")
 }
 
 func normalizeCloudBase(raw string) (string, error) {
@@ -180,17 +200,21 @@ func normalizeCloudBase(raw string) (string, error) {
 }
 
 // newCloudClient 解析 Cloud 地址与凭据：
-// 凭据优先使用 SOULINK_CLOUD_TOKEN（仅限 slc_，失败不回退登录会话）；
-// 未设置时使用 OIDC 登录会话，且目标 Cloud 地址必须与登录会话记录的地址一致。
+// 地址优先级：--cloud-server > SOULINK_CLOUD_SERVER > 配置文件 cloud_server >
+// 登录会话记录/推导 > 内置默认。
+// 凭据优先级：--cloud-token > SOULINK_CLOUD_TOKEN > 与目标主机匹配的配置文件 cloud_token >
+// OIDC 登录会话（目标地址须与会话记录一致）。显式令牌失败不回退登录会话。
 func newCloudClient(cmd *cobra.Command, defaultBase string) (*cloudClient, error) {
 	sess, err := auth.LoadCurrent()
 	if err != nil {
 		return nil, err
 	}
-	raw := cloudServerOverride(cmd)
-	if raw == "" {
-		raw = os.Getenv(envCloudServer)
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
 	}
+	cfgServer, _ := cfg.EffectiveCloudServer()
+	raw := firstNonEmpty(flagString(cmd, "cloud-server"), os.Getenv(envCloudServer), cfgServer)
 	if raw == "" && sess != nil {
 		raw = sess.CloudServer()
 	}
@@ -208,15 +232,30 @@ func newCloudClient(cmd *cobra.Command, defaultBase string) (*cloudClient, error
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	if token := flagString(cmd, "cloud-token"); token != "" {
+		if !validCloudToken(token) {
+			return nil, usagef("--cloud-token 必须是 slc_ 开头的 Cloud API 令牌")
+		}
+		client.token = token
+		return client, nil
+	}
 	if token := os.Getenv(envCloudToken); token != "" {
-		if !strings.HasPrefix(token, "slc_") {
+		if !validCloudToken(token) {
 			return nil, usagef("%s 必须是 slc_ 开头的 Cloud API 令牌", envCloudToken)
 		}
 		client.token = token
 		return client, nil
 	}
+	cfgToken, _ := cfg.EffectiveCloudToken()
+	if cfgToken != "" && sameCloudHost(cfgServerOr(cfgServer, defaultBase), base) {
+		if !validCloudToken(cfgToken) {
+			return nil, usagef("配置文件 cloud_token 必须是 slc_ 开头的 Cloud API 令牌")
+		}
+		client.token = cfgToken
+		return client, nil
+	}
 	if sess == nil {
-		return nil, authError(fmt.Errorf("未登录 Soulink Cloud：请执行 `soulink auth login`，或设置 %s", envCloudToken))
+		return nil, authError(fmt.Errorf("未登录 Soulink Cloud：请执行 `soulink auth login`，或设置 %s / --cloud-token", envCloudToken))
 	}
 	expectedRaw := sess.CloudServer()
 	if expectedRaw == "" {
@@ -231,6 +270,24 @@ func newCloudClient(cmd *cobra.Command, defaultBase string) (*cloudClient, error
 	}
 	client.oidc = true
 	return client, nil
+}
+
+// cfgServerOr 返回配置文件 Cloud 地址；未配置时视为只匹配内置默认地址。
+func cfgServerOr(cfgServer, defaultBase string) string {
+	if cfgServer != "" {
+		return cfgServer
+	}
+	return defaultBase
+}
+
+// sameCloudHost 判断两个 Cloud 地址归一化后是否一致。
+func sameCloudHost(a, b string) bool {
+	na, err1 := normalizeCloudBase(a)
+	nb, err2 := normalizeCloudBase(b)
+	if err1 != nil || err2 != nil {
+		return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
+	}
+	return na == nb
 }
 
 func (c *cloudClient) bearer(ctx context.Context, forceRefresh bool) (string, error) {

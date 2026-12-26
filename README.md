@@ -119,21 +119,42 @@ soulink http 3000 --rewrite-host          # 本地服务校验 Host/Origin 白�
 
 ## 参数与凭据优先级
 
-参数优先级：`--server` / `--token` 命令行 > `SOULINK_SERVER` / `SOULINK_TOKEN` 环境变量
-（适合 CI/容器）> 与当前 server 匹配的 `~/.soulink/config.yaml` 中的 token > 已保存的
-OIDC 登录会话（`soulink auth login`，存于 `~/.soulink/auth.yaml`）> 配置文件 token > 内置默认
-（未登录且无任何 token 时走 guest 通道，默认连接 `https://tunnel.soulink.cam`）。
+Tunnel 与 Cloud 使用对称的命令行参数、环境变量和配置文件键（见下表）。
 
-已登录 OIDC 且未通过 `--server` / `SOULINK_SERVER` / 配置文件显式指定 server 时，默认使用
-登录时记录的 Tunnel 入口（`auth.yaml` 中的 `server_tunnel`）。`--insecure` 可跳过 TLS 证书校验（仅自签场景）。
+| 项目 | Tunnel（规范名） | Tunnel 兼容别名 | Cloud |
+|---|---|---|---|
+| 命令行地址 | `--tunnel-server` | `--server` | `--cloud-server` |
+| 命令行令牌 | `--tunnel-token` | `--token` | `--cloud-token` |
+| 环境变量地址 | `SOULINK_TUNNEL_SERVER` | `SOULINK_SERVER` | `SOULINK_CLOUD_SERVER` |
+| 环境变量令牌 | `SOULINK_TUNNEL_TOKEN` | `SOULINK_TOKEN` | `SOULINK_CLOUD_TOKEN` |
+| 配置文件地址 | `tunnel_server` | `server` | `cloud_server` |
+| 配置文件令牌 | `tunnel_token` | `token` | `cloud_token` |
 
-旧式显式配置仍可用于自托管/脚本：
+任一层同时出现规范名与旧别名时采用规范名；`config set` 接受别名但统一写入规范键。
+
+Tunnel 地址优先级：`--tunnel-server` > `SOULINK_TUNNEL_SERVER` > `SOULINK_SERVER` > 配置文件
+`tunnel_server`（或旧 `server`）> 登录会话 `server_tunnel` > 内置 `https://tunnel.soulink.cam`。
+Tunnel 凭据优先级：
+
+1. `--tunnel-token` / `--token`（命令行）
+2. `SOULINK_TUNNEL_TOKEN` / `SOULINK_TOKEN`（环境变量）
+3. 与目标主机匹配的配置文件令牌（`tunnel_token` 需配置 `tunnel_server`；未配地址时只匹配内置默认主机）
+4. OIDC 登录会话（`soulink auth login`，目标地址须与会话记录一致）
+5. 旧版无地址的配置文件 `token` 兼容兜底
+6. guest 通道（未登录且无任何令牌时；仅回环目标）
+
+选中的凭据认证失败会直接报错，不会回退到更低优先级来源。已登录 OIDC 且未显式指定地址时，
+默认使用登录时记录的 `server_tunnel`。`--insecure` 可跳过 TLS 证书校验（仅自签场景）。
+
+配置文件写入与查看示例：
 
 ```bash
-soulink config set server https://tunnel.soulink.cam
-soulink config set token <api-token>
-soulink config show      # 查看生效配置（token 打码并标注来源）
-soulink config unset token
+soulink config set tunnel-server https://tunnel.soulink.cam
+soulink config set tunnel-token sk_xxx
+soulink config set cloud-server https://cloud.soulink.cam
+soulink config set cloud-token slc_xxx
+soulink config show      # 查看生效配置（令牌打码并标注来源；旧 server/token 标为 legacy）
+soulink config unset cloud-token
 ```
 
 ## shell 补全
@@ -155,9 +176,9 @@ soulink config unset token
 
 ## Cloud 环境管理
 
-Cloud 命令默认复用 `soulink auth login` 的登录会话（自动续期），无需再手工配置令牌；CI/脚本可设置 `SOULINK_CLOUD_TOKEN`（以 `slc_` 开头的独立 Cloud API 令牌）。设置该变量时只使用它，令牌失效直接报错、不回退登录会话。
+Cloud 命令默认复用 `soulink auth login` 的登录会话（自动续期），无需再手工配置令牌。CI/脚本可使用独立 Cloud API 令牌（`slc_` 开头，长期有效）：`--cloud-token` > `SOULINK_CLOUD_TOKEN` > 与目标主机匹配的配置文件 `cloud_token` > 登录会话；显式令牌失效直接报错，不回退登录会话。未配置 `cloud_server` 的 `cloud_token` 只匹配内置默认 Cloud 主机，不随 `--cloud-server` 临时覆盖发送。
 
-Cloud 地址优先级：`--cloud-server` > `SOULINK_CLOUD_SERVER` > 登录会话记录的 `server_cloud`（`https://auth.<域名>` 自动推导 `https://cloud.<域名>`）> 内置 `https://cloud.soulink.cam`。使用登录会话时，目标 Cloud 地址必须与登录会话记录一致，避免把登录令牌发往其他地址。默认访问个人空间，`--workspace` 接受团队空间名称；项目、环境、空间名称限 1–57 位小写字母、数字或内部短横线，创建后不可修改。
+Cloud 地址优先级：`--cloud-server` > `SOULINK_CLOUD_SERVER` > 配置文件 `cloud_server` > 登录会话记录的 `server_cloud`（`https://auth.<域名>` 自动推导 `https://cloud.<域名>`）> 内置 `https://cloud.soulink.cam`。使用登录会话时，目标 Cloud 地址必须与登录会话记录一致，避免把登录令牌发往其他地址。默认访问个人空间，`--workspace` 接受团队空间名称；项目、环境、空间名称限 1–57 位小写字母、数字或内部短横线，创建后不可修改。
 
 ### 环境与项目
 
@@ -185,13 +206,22 @@ soulink project delete empty --workspace wk1 --yes
 ```bash
 soulink workspace list [--json]
 soulink whoami [--json]
-soulink token list [--json]
-soulink token create laptop [--json]
-soulink token revoke <令牌ID> --yes [--json]
+
+soulink token cloud list [--json]
+soulink token cloud show <ID|名称> [--json]     # 显示完整明文，便于复制
+soulink token cloud create laptop [--json]
+soulink token cloud revoke <令牌ID> --yes [--json]
+
+soulink token tunnel list [--json]
+soulink token tunnel show <ID|名称> [--json]
+soulink token tunnel create macbook [--json]
+soulink token tunnel revoke <令牌ID> --yes [--json]
 ```
 
-- `workspace list` 列出可访问的个人与团队空间；`whoami` 展示当前登录账号。
-- API 令牌有效期 180 天，明文仅在 `token create` 响应中显示一次；空间与令牌列表通过光标自动翻页，`--json` 输出 `{"items":[...]}`。`token revoke` 立即生效，非交互需 `--yes`。
+- `workspace list` 列出可访问的个人与团队空间；`whoami` 展示当前登录 Cloud 账号。
+- `soulink token` 统一管理两个服务的个人 API 令牌：Cloud 为 `slc_`，Tunnel 为 `sk_`，互不通用，均为长期有效（无固定过期时间），支持命名、查看复制、立即吊销；`list` 只展示前缀不展示明文，`show` 才输出完整明文。`revoke` 非交互需 `--yes`。
+- 管理接口复用当前服务凭据：OIDC 登录会话或该服务自己的 API 令牌（Cloud 收 `slc_`，Tunnel 收 `sk_`）；不使用 guest。
+- 空间与令牌列表自动翻页，`--json` 输出 `{"items":[...]}`（列表不含明文，`show`/`create` 的 JSON 含明文）。
 
 ### kubeconfig
 
@@ -200,7 +230,7 @@ soulink env kubeconfig personal/default > soulink-personal.yaml
 soulink env kubeconfig proj1/test --workspace wk1 > soulink-wk1.yaml
 ```
 
-命令只向标准输出写原生 kubeconfig，不修改本机默认配置；其中内嵌 Cloud 地址、空间/项目/环境名称，kubectl 通过 `soulink auth kube-token` 获取短期凭据。推荐先执行 `soulink auth login`，此后 kubectl 无需额外提供令牌；若使用 `SOULINK_CLOUD_TOKEN`，该变量需同时存在于 kubectl 进程环境中。Cloud 按名称定位环境，旧版基于 UUID 的 kubeconfig 请重新生成。
+命令只向标准输出写原生 kubeconfig，不修改本机默认配置；其中内嵌 Cloud 地址、空间/项目/环境名称，kubectl 通过 `soulink auth kube-token` 获取短期凭据。推荐先执行 `soulink auth login`，此后 kubectl 无需额外提供令牌；也可用 `--cloud-token`/`SOULINK_CLOUD_TOKEN` 或配置文件 `cloud_token`（kubectl 进程可读 `~/.soulink/config.yaml`，无需额外环境变量）。Cloud 按名称定位环境，旧版基于 UUID 的 kubeconfig 请重新生成。
 
 ### 输出与退出码
 

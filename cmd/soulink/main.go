@@ -43,9 +43,12 @@ func init() {
 }
 
 // 环境变量覆盖层：优先级 flag > env > 配置文件 > 内置默认（见 resolveOne）。
+// SOULINK_TUNNEL_SERVER / SOULINK_TUNNEL_TOKEN 为规范名；SOULINK_SERVER / SOULINK_TOKEN 兼容保留。
 const (
-	envServer = "SOULINK_SERVER"
-	envToken  = "SOULINK_TOKEN"
+	envTunnelServer = "SOULINK_TUNNEL_SERVER"
+	envTunnelToken  = "SOULINK_TUNNEL_TOKEN"
+	envServer       = "SOULINK_SERVER"
+	envToken        = "SOULINK_TOKEN"
 )
 
 func newRootCmd() *cobra.Command {
@@ -103,21 +106,36 @@ func resolveOne(flagVal, envName, fileVal, defVal string) (value, source string)
 	return defVal, "default"
 }
 
+// firstNonEmpty 返回第一个非空字符串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // resolveDefaults 补齐运行参数（flag > env > 配置文件 > 内置默认）；
 // 未显式指定 server 时：已登录 OIDC 使用会话记录的 Tunnel 入口（server_tunnel，默认 auth.X → tunnel.X），
 // 未登录沿用内置 defaultServer（guest 通道）。
-// 凭据优先级：--token / SOULINK_TOKEN > 与当前 server 匹配的 config token >
-// 已保存的 OIDC 登录会话（soulink auth login）> config token > guest 公开 token。
+// 凭据优先级：--tunnel-token/--token > SOULINK_TUNNEL_TOKEN/SOULINK_TOKEN >
+// 与当前 server 匹配的配置文件令牌 > 已保存的 OIDC 登录会话 > 旧版无地址令牌兜底 > guest 公开 token。
 // 配置文件损坏属显式错误，不得静默回落。
 func resolveDefaults(opts *client.Options) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	cfgServer, _ := cfg.EffectiveTunnelServer()
+	cfgToken, _ := cfg.EffectiveTunnelToken()
+	envSrv := firstNonEmpty(os.Getenv(envTunnelServer), os.Getenv(envServer))
+	envTok := firstNonEmpty(os.Getenv(envTunnelToken), os.Getenv(envToken))
+
 	var sess *auth.Session
 	loadedSession := false
 	defServer := defaultServer
-	if opts.Server == "" && os.Getenv(envServer) == "" && cfg.Server == "" {
+	if opts.Server == "" && envSrv == "" && cfgServer == "" {
 		sess, err = auth.LoadCurrent()
 		if err != nil {
 			return err
@@ -131,18 +149,23 @@ func resolveDefaults(opts *client.Options) error {
 			}
 		}
 	}
-	opts.Server, _ = resolveOne(opts.Server, envServer, cfg.Server, defServer)
+	opts.Server = firstNonEmpty(opts.Server, envSrv, cfgServer, defServer)
 	if opts.Token != "" {
 		return nil
 	}
-	if v := os.Getenv(envToken); v != "" {
-		opts.Token = v
+	if envTok != "" {
+		opts.Token = envTok
 		return nil
 	}
-	// 显式配置了 server 的 token 只用于对应主机；未写 server 的历史 token 不抢占
-	// 已保存的 OIDC 会话（它可能属于旧部署），无 OIDC 会话时再兜底使用。
-	if cfg.Token != "" && cfg.Server != "" && sameServerHost(cfg.Server, opts.Server) {
-		opts.Token = cfg.Token
+	// 配置了地址的令牌只用于对应主机；规范键未配地址时只匹配内置默认主机。
+	// 旧版无地址 token 保留兼容兜底，排在 OIDC 会话之后。
+	if cfgToken != "" && cfgServer != "" {
+		if sameServerHost(cfgServer, opts.Server) {
+			opts.Token = cfgToken
+			return nil
+		}
+	} else if cfg.TunnelToken != "" && cfgServer == "" && sameServerHost(defaultServer, opts.Server) {
+		opts.Token = cfgToken
 		return nil
 	}
 	if !loadedSession {
@@ -155,7 +178,7 @@ func resolveDefaults(opts *client.Options) error {
 		opts.TokenSource = auth.TokenSource
 		return nil
 	}
-	if cfg.Token != "" {
+	if cfg.Token != "" && cfg.TunnelToken == "" && cfgServer == "" {
 		opts.Token = cfg.Token
 		return nil
 	}

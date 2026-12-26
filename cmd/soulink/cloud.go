@@ -57,7 +57,16 @@ func (c *cloudClient) kubeSession(ctx context.Context, workspace, project, envir
 
 func addCloudCommands(root, authCmd *cobra.Command, defaultBase string) {
 	if root.PersistentFlags().Lookup("cloud-server") == nil {
-		root.PersistentFlags().String("cloud-server", "", "Soulink Cloud 地址（优先级：本参数 > SOULINK_CLOUD_SERVER > 登录会话推导）")
+		root.PersistentFlags().String("cloud-server", "", "Soulink Cloud 地址（优先级：本参数 > SOULINK_CLOUD_SERVER > 配置文件 cloud_server > 登录会话推导）")
+	}
+	if root.PersistentFlags().Lookup("cloud-token") == nil {
+		root.PersistentFlags().String("cloud-token", "", "Cloud API 令牌 slc_（优先级：本参数 > SOULINK_CLOUD_TOKEN > 配置文件 cloud_token > 登录会话）")
+	}
+	if root.PersistentFlags().Lookup("tunnel-server") == nil {
+		root.PersistentFlags().String("tunnel-server", "", "Tunnel 地址（优先级：本参数 > SOULINK_TUNNEL_SERVER > SOULINK_SERVER > 配置文件 tunnel_server > 登录会话）")
+	}
+	if root.PersistentFlags().Lookup("tunnel-token") == nil {
+		root.PersistentFlags().String("tunnel-token", "", "Tunnel API 令牌（优先级：本参数 > SOULINK_TUNNEL_TOKEN > SOULINK_TOKEN > 配置文件 tunnel_token > 登录会话 > guest）")
 	}
 	if authCmd == nil {
 		authCmd = &cobra.Command{Use: "auth", Short: "Log in to Soulink Tunnel"}

@@ -12,8 +12,12 @@ import (
 // isolateEnv 把两个 env 覆盖层置空，避免宿主机环境污染用例。
 func isolateEnv(t *testing.T) {
 	t.Helper()
+	t.Setenv(envTunnelServer, "")
+	t.Setenv(envTunnelToken, "")
 	t.Setenv(envServer, "")
 	t.Setenv(envToken, "")
+	t.Setenv(envCloudServer, "")
+	t.Setenv(envCloudToken, "")
 }
 
 // TestResolveDefaultsPrecedence 校验 flag > env > 配置文件 > 内置默认 的取值顺序。
@@ -119,7 +123,7 @@ func TestBuiltinDefaultsNonEmpty(t *testing.T) {
 
 // TestMaskToken token 打码：长 token 保留首尾，短 token 整体打码。
 func TestMaskToken(t *testing.T) {
-	if got := maskToken("slk_abcdefgh1234"); got != "slk_…1234" {
+	if got := maskToken("sk_abcdefgh1234"); got != "sk_a…1234" {
 		t.Errorf("maskToken = %q", got)
 	}
 	if got := maskToken("short"); got != "****" {
@@ -225,5 +229,51 @@ func TestResolveDefaultsOIDCUsesTunnelServer(t *testing.T) {
 	}
 	if opts.Server != "https://custom.example.com" {
 		t.Fatalf("explicit Server overwritten: %q", opts.Server)
+	}
+}
+
+// TestResolveDefaultsNewEnvAliases 校验规范环境变量优先于旧别名，旧别名仍可用。
+func TestResolveDefaultsNewEnvAliases(t *testing.T) {
+	isolateEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(envTunnelServer, "https://new-tunnel.example.com")
+	t.Setenv(envServer, "https://old-tunnel.example.com")
+	t.Setenv(envTunnelToken, "new-token")
+	t.Setenv(envToken, "old-token")
+	opts := client.Options{}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Server != "https://new-tunnel.example.com" || opts.Token != "new-token" {
+		t.Fatalf("new env should win: server=%q token=%q", opts.Server, opts.Token)
+	}
+	// 仅旧别名时仍生效
+	t.Setenv(envTunnelServer, "")
+	t.Setenv(envTunnelToken, "")
+	opts = client.Options{}
+	if err := resolveDefaults(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Server != "https://old-tunnel.example.com" || opts.Token != "old-token" {
+		t.Fatalf("legacy env fallback failed: server=%q token=%q", opts.Server, opts.Token)
+	}
+}
+
+// TestServiceFlagsRegistered 校验对称参数与统一 token 命令结构。
+func TestServiceFlagsRegistered(t *testing.T) {
+	root := newRootCmd()
+	for _, name := range []string{"tunnel-server", "tunnel-token", "cloud-server", "cloud-token"} {
+		if root.PersistentFlags().Lookup(name) == nil {
+			t.Errorf("missing persistent flag --%s", name)
+		}
+	}
+	for _, path := range [][]string{
+		{"token", "cloud", "list"}, {"token", "cloud", "show"}, {"token", "cloud", "create"}, {"token", "cloud", "revoke"},
+		{"token", "tunnel", "list"}, {"token", "tunnel", "show"}, {"token", "tunnel", "create"}, {"token", "tunnel", "revoke"},
+	} {
+		cmd, _, err := root.Find(path)
+		if err != nil || cmd == nil || cmd.Name() != path[len(path)-1] {
+			t.Fatalf("command %v not registered: %v", path, err)
+		}
 	}
 }

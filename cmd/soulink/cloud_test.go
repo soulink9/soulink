@@ -21,7 +21,10 @@ func cloudTestEnv(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(envCloudToken, "")
 	t.Setenv(envCloudServer, "")
+	t.Setenv(envTunnelToken, "")
+	t.Setenv(envTunnelServer, "")
 	t.Setenv("SOULINK_TOKEN", "")
+	t.Setenv("SOULINK_SERVER", "")
 }
 
 func runCloud(t *testing.T, defaultBase string, args ...string) (string, error) {
