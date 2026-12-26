@@ -46,7 +46,7 @@ func TestProjectAndEnvCommands(t *testing.T) {
 		case "POST /v1/workspaces/wk1/projects/proj1/environments":
 			fmt.Fprint(w, `{"name":"test","cluster":"local","status":"planned"}`)
 		case "GET /v1/workspaces/wk1/projects/proj1/environments/test":
-			fmt.Fprint(w, `{"name":"test","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-test","status":"failed","observed_status":"failed","cluster_state":"online","spec":"small","quota":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648},"can":{"read_resources":true,"read_logs":false,"manage_resources":false,"admin_namespace":false,"retry":true,"delete":true},"diagnostics":{"step":"namespace","attempts":2,"lease_active":false,"retryable":true},"created_at":"2026-12-20T08:00:00Z","last_sync_at":"2026-12-20T08:05:00Z","reason":"执行失败"}`)
+			fmt.Fprint(w, `{"name":"test","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-test","status":"failed","observed_status":"failed","cluster_state":"online","spec":"small","quota":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648,"storage_bytes":5368709120},"can":{"read_resources":true,"read_logs":false,"manage_resources":false,"admin_namespace":false,"retry":true,"delete":true},"diagnostics":{"step":"namespace","attempts":2,"lease_active":false,"retryable":true},"created_at":"2026-12-20T08:00:00Z","last_sync_at":"2026-12-20T08:05:00Z","reason":"执行失败"}`)
 		case "GET /v1/workspaces/wk1/projects/proj1/environments/ready-env":
 			fmt.Fprint(w, `{"name":"ready-env","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-ready-env","status":"ready","observed_status":"ready"}`)
 		case "POST /v1/workspaces/wk1/projects/proj1/environments/test/provision",
@@ -88,6 +88,7 @@ func TestProjectAndEnvCommands(t *testing.T) {
 		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "e-wk1-proj1-test", false, 0},
 		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "查看资源=是", false, 0},
 		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "步骤 namespace", false, 0},
+		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "5 GiB 持久存储", false, 0},
 		{[]string{"env", "show", "proj1/test", "--workspace", "wk1", "--json"}, `"observed_status": "failed"`, false, 0},
 		{[]string{"env", "provision", "proj1/test", "--workspace", "wk1"}, "env retry", true, exitFailure},
 		{[]string{"env", "provision", "proj1/ready-env", "--workspace", "wk1"}, "开通中", false, 0},
@@ -153,9 +154,12 @@ func TestEnvDeleteProductionConfirmation(t *testing.T) {
 	if deletes.Load() != 0 {
 		t.Fatalf("delete request sent without valid confirm: %d", deletes.Load())
 	}
-	out, err := runCloud(t, srv.URL, "env", "delete", "app/prod", "--confirm", "prod")
+	out, err := runCloud(t, srv.URL, "env", "delete", "app/prod", "--confirm", "prod", "--purge")
 	if err != nil || !strings.Contains(out, "待删除") {
 		t.Fatalf("err=%v out=%s", err, out)
+	}
+	if !strings.Contains(out, "待删除") {
+		t.Fatalf("out=%s", out)
 	}
 	if deletes.Load() != 1 || gotConfirm.Load() != 1 {
 		t.Fatalf("deletes=%d confirm=%d", deletes.Load(), gotConfirm.Load())

@@ -26,6 +26,7 @@ type cloudQuota struct {
 	CPUMillicores         int64 `json:"cpu_millicores"`
 	MemoryBytes           int64 `json:"memory_bytes"`
 	EphemeralStorageBytes int64 `json:"ephemeral_storage_bytes"`
+	StorageBytes          int64 `json:"storage_bytes"`
 }
 
 type cloudCapabilities struct {
@@ -289,7 +290,7 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 		line("规格", e.Spec)
 	}
 	if e.Quota != nil {
-		line("配额", fmt.Sprintf("%s CPU / %s 内存 / %s 临时存储", formatCPU(e.Quota.CPUMillicores), formatBytes(e.Quota.MemoryBytes), formatBytes(e.Quota.EphemeralStorageBytes)))
+		line("配额", fmt.Sprintf("%s CPU / %s 内存 / %s 临时存储 / %s 持久存储", formatCPU(e.Quota.CPUMillicores), formatBytes(e.Quota.MemoryBytes), formatBytes(e.Quota.EphemeralStorageBytes), formatBytes(e.Quota.StorageBytes)))
 	}
 	if e.CreatedAt != nil {
 		line("创建时间", formatCloudTime(*e.CreatedAt))
@@ -597,7 +598,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 
 	envDelete := &cobra.Command{
 		Use:   "delete <项目>/<环境>",
-		Short: "异步删除环境（生产环境需 --confirm 等于环境名）",
+		Short: "异步删除环境（生产环境需 --confirm 等于环境名；含 PVC 时需 --purge 确认清除数据）",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			project, environment, err := splitEnvTarget(args[0])
@@ -607,12 +608,19 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			confirm, _ := cmd.Flags().GetString("confirm")
 			yes, _ := cmd.Flags().GetBool("yes")
 			wait, _ := cmd.Flags().GetBool("wait")
+			purge, _ := cmd.Flags().GetBool("purge")
 			if environment == "prod" || environment == "production" {
 				if confirm != environment {
 					return usagef("生产环境删除需要通过 `--confirm %s` 确认", environment)
 				}
-			} else if err := confirmAction(cmd, yes, fmt.Sprintf("确认删除环境 %s/%s？输入 y 确认: ", project, environment)); err != nil {
-				return err
+			} else {
+				promptText := fmt.Sprintf("确认删除环境 %s/%s？输入 y 确认: ", project, environment)
+				if purge {
+					promptText = fmt.Sprintf("确认删除环境 %s/%s 并永久删除其持久卷声明（PVC）及数据？输入 y 确认: ", project, environment)
+				}
+				if err := confirmAction(cmd, yes, promptText); err != nil {
+					return err
+				}
 			}
 			client, err := newCloudClient(cmd, defaultBase)
 			if err != nil {
@@ -625,6 +633,9 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			q := url.Values{}
 			if confirm != "" {
 				q.Set("confirm", confirm)
+			}
+			if purge {
+				q.Set("purge", "true")
 			}
 			var current cloudEnv
 			raw, err := client.request(cmd.Context(), http.MethodDelete, envPath(space.name, project, environment), q, nil, &current)
@@ -642,6 +653,9 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 						reason := current.Reason
 						if reason == "" {
 							reason = "未返回原因"
+						}
+						if reason == "pvc_present" {
+							return fmt.Errorf("环境删除失败：pvc_present（环境内仍有 PVC；确认清除数据请使用 `soulink env delete %s/%s --purge` 重试）", project, environment)
 						}
 						return fmt.Errorf("环境删除失败：%s", reason)
 					}
@@ -681,6 +695,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 	}
 	workspaceFlag(envDelete)
 	envDelete.Flags().String("confirm", "", "生产环境（prod / production）删除时需等于环境名")
+	envDelete.Flags().Bool("purge", false, "显式确认连带删除环境内的持久卷声明（PVC）及其数据")
 	envDelete.Flags().Bool("yes", false, "非生产环境跳过交互确认")
 	envDelete.Flags().Bool("wait", false, "轮询直到删除完成或失败")
 	addJSONFlag(envDelete)
