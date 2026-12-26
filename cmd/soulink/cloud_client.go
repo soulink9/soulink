@@ -99,6 +99,13 @@ var cloudErrorHints = map[string]string{
 	"project_failed":               "Cloud 服务处理失败，请稍后重试",
 	"rate_limited":                 "请求过于频繁，请稍后重试",
 	"too_many_requests":            "请求过于频繁，请稍后重试",
+	"domain_invalid":               "域名参数不合法：前缀需为小写字母、数字或连字符（≤30），端口需为 1–65535 或合法端口名",
+	"domain_reserved":              "该前缀为平台保留词，请更换前缀",
+	"domain_conflict":              "该前缀已被占用或已退役（同一空间与入口区域下不可复用）",
+	"domain_limit":                 "该环境的域名数量已达上限",
+	"cluster_ingress_unavailable":  "集群入口未配置或边缘未就绪，暂不可管理域名",
+	"environment_not_ready":        "环境尚未就绪，暂不可管理域名",
+	"environment_not_managed":      "该环境未由 Cloud 托管制备，不能管理域名",
 }
 
 type cloudError struct {

@@ -685,4 +685,5 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 	envDelete.Flags().Bool("wait", false, "轮询直到删除完成或失败")
 	addJSONFlag(envDelete)
 	env.AddCommand(envDelete)
+	addDomainCommands(env, defaultBase)
 }
