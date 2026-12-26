@@ -78,7 +78,7 @@ func exitCodeOf(err error) int {
 var cloudErrorHints = map[string]string{
 	"unauthenticated":              "未认证：请执行 `soulink auth login`，或设置有效的 SOULINK_CLOUD_TOKEN",
 	"forbidden":                    "当前账号没有执行该操作的权限",
-	"not_found":                    "未找到目标空间、项目或环境",
+	"not_found":                    "未找到目标资源（空间、项目、环境或令牌不存在，或当前账号无权访问）",
 	"confirmation_required":        "删除生产环境需要通过 --confirm 输入环境名确认",
 	"protected_environment":        "个人默认环境或受保护环境不能删除",
 	"project_not_empty":            "项目内仍有未删除的环境，请先执行 `soulink env delete`",
