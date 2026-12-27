@@ -223,6 +223,20 @@ soulink token tunnel revoke <令牌ID> --yes [--json]
 - 管理接口复用当前服务凭据：OIDC 登录会话或该服务自己的 API 令牌（Cloud 收 `slc_`，Tunnel 收 `sk_`）；不使用 guest。
 - 空间与令牌列表自动翻页，`--json` 输出 `{"items":[...]}`（列表不含明文，`show`/`create` 的 JSON 含明文）。
 
+### 出口代理与外部域名许可
+
+```bash
+soulink workspace egress show [--json]
+soulink workspace egress grant list [--json]
+soulink workspace egress grant create --domains api.example.com [--env proj1/dev ...] [--note "..."] [--json]
+soulink workspace egress grant create --domains '*.example.com' [--env proj1/dev] [--json]
+soulink workspace egress grant revoke <许可ID> --yes [--json]
+```
+
+- 租户环境默认阻断外部出站；应用 Pod 需设置 `HTTP_PROXY`/`HTTPS_PROXY=http://cloud-egress.soulink-cloud-agent.svc.cluster.local:3128` 与排除集群内部域名的 `NO_PROXY`，流量才会经平台出口代理访问外部。
+- 许可按空间归属，`--env 项目/环境` 可重复限定作用环境（不指定则整个空间）；平台公开服务目录对所有租户生效，无需申请。
+- 普通域名在平台自动生效模式下提交即生效；泛域名（`*.example.com`，仅单级）与人工审批模式需平台管理员审核。代理仅支持 HTTP/HTTPS 的 80/443 端口，拒绝内网与非公网目标。
+
 ### kubeconfig
 
 ```bash

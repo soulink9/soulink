@@ -106,6 +106,11 @@ var cloudErrorHints = map[string]string{
 	"cluster_ingress_unavailable":  "集群入口未配置或边缘未就绪，暂不可管理域名",
 	"environment_not_ready":        "环境尚未就绪，暂不可管理域名",
 	"environment_not_managed":      "该环境未由 Cloud 托管制备，不能管理域名",
+	"egress_domain_invalid":        "出口域名不合法：仅支持小写域名或单级泛域名（*.example.com），不能是 IP、localhost、内部后缀或 soulink.cam",
+	"egress_grant_conflict":        "该空间已有相同或重叠域名的待审批/生效出口许可",
+	"egress_grant_limit":           "该空间的出口许可数量已达上限（最多 20 条未撤销许可）",
+	"egress_scope_invalid":         "许可的环境作用范围不合法：格式为 项目/环境，且环境须存在（最多 50 个）",
+	"egress_grant_state":           "出口许可当前状态不允许该操作",
 }
 
 type cloudError struct {
@@ -316,6 +321,11 @@ func (c *cloudClient) bearer(ctx context.Context, forceRefresh bool) (string, er
 
 // do 发送请求并返回原始响应体；OIDC 会话遇 401 时强制刷新并重试一次。
 func (c *cloudClient) do(ctx context.Context, method, path string, query url.Values, input any) ([]byte, error) {
+	return c.doWithHeaders(ctx, method, path, query, input, nil)
+}
+
+// doWithHeaders 与 do 相同，但附加额外请求头（如 Idempotency-Key）。
+func (c *cloudClient) doWithHeaders(ctx context.Context, method, path string, query url.Values, input any, headers http.Header) ([]byte, error) {
 	var payload []byte
 	if input != nil {
 		var err error
@@ -342,6 +352,11 @@ func (c *cloudClient) do(ctx context.Context, method, path string, query url.Val
 		req.Header.Set("Accept", "application/json")
 		if input != nil {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		for name, values := range headers {
+			for _, value := range values {
+				req.Header.Set(name, value)
+			}
 		}
 		res, err := c.http.Do(req)
 		if err != nil {
@@ -374,7 +389,11 @@ func (c *cloudClient) do(ctx context.Context, method, path string, query url.Val
 }
 
 func (c *cloudClient) request(ctx context.Context, method, path string, query url.Values, input, out any) ([]byte, error) {
-	raw, err := c.do(ctx, method, path, query, input)
+	return c.requestWithHeaders(ctx, method, path, query, input, out, nil)
+}
+
+func (c *cloudClient) requestWithHeaders(ctx context.Context, method, path string, query url.Values, input, out any, headers http.Header) ([]byte, error) {
+	raw, err := c.doWithHeaders(ctx, method, path, query, input, headers)
 	if err != nil {
 		return nil, err
 	}

@@ -100,6 +100,7 @@ func addAccountCommands(root *cobra.Command, defaultBase string) {
 	addJSONFlag(workspaceList)
 	workspace.AddCommand(workspaceList)
 	root.AddCommand(workspace)
+	addWorkspaceEgressCommands(workspace, defaultBase)
 
 	whoami := &cobra.Command{
 		Use:   "whoami",
