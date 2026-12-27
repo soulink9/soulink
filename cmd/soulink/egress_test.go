@@ -19,9 +19,10 @@ const egressTestList = `{
     {"name":"openai","display_name":"OpenAI API","description":"模型调用","domains":["api.openai.com"],"billing_mode":"metered"}
   ],
   "grants": [
-    {"id":"11111111-1111-4111-8111-111111111111","workspace":"alice","domains":["api.partner.test"],"note":"对接合作方","state":"active","reason":"","requested_by":"alice","decided_by":"admin","decided_at":"2026-12-27T10:00:00Z","created_at":"2026-12-27T09:00:00Z","updated_at":"2026-12-27T10:00:00Z","revoked_at":null},
-    {"id":"22222222-2222-4222-8222-222222222222","workspace":"alice","domains":["*.example.com"],"environments":[{"project":"app","environment":"dev"}],"note":"泛域名","state":"pending_approval","reason":"","requested_by":"alice","decided_by":null,"decided_at":null,"created_at":"2026-12-27T09:30:00Z","updated_at":"2026-12-27T09:30:00Z","revoked_at":null},
-    {"id":"33333333-3333-4333-8333-333333333333","workspace":"alice","domains":["blocked.test"],"note":"","state":"rejected","reason":"不符合合规要求","requested_by":"alice","decided_by":"admin","decided_at":"2026-12-27T09:40:00Z","created_at":"2026-12-27T09:35:00Z","updated_at":"2026-12-27T09:40:00Z","revoked_at":null}
+    {"id":"11111111-1111-4111-8111-111111111111","workspace":"alice","allow_all":false,"domains":["api.partner.test"],"note":"对接合作方","state":"active","reason":"","requested_by":"alice","decided_by":"admin","decided_at":"2026-12-27T10:00:00Z","created_at":"2026-12-27T09:00:00Z","updated_at":"2026-12-27T10:00:00Z","revoked_at":null},
+    {"id":"22222222-2222-4222-8222-222222222222","workspace":"alice","allow_all":false,"domains":["*.example.com"],"environments":[{"project":"app","environment":"dev"}],"note":"泛域名","state":"pending_approval","reason":"","requested_by":"alice","decided_by":null,"decided_at":null,"created_at":"2026-12-27T09:30:00Z","updated_at":"2026-12-27T09:30:00Z","revoked_at":null},
+    {"id":"33333333-3333-4333-8333-333333333333","workspace":"alice","allow_all":false,"domains":["blocked.test"],"note":"","state":"rejected","reason":"不符合合规要求","requested_by":"alice","decided_by":"admin","decided_at":"2026-12-27T09:40:00Z","created_at":"2026-12-27T09:35:00Z","updated_at":"2026-12-27T09:40:00Z","revoked_at":null},
+    {"id":"55555555-5555-4555-8555-555555555555","workspace":"alice","allow_all":true,"domains":[],"note":"重要任务全出网","state":"active","reason":"","requested_by":"alice","decided_by":"admin","decided_at":"2026-12-27T10:10:00Z","created_at":"2026-12-27T10:05:00Z","updated_at":"2026-12-27T10:10:00Z","revoked_at":null}
   ],
   "proxy_host": "cloud-egress.soulink-cloud-agent.svc.cluster.local",
   "proxy_port": 3128
@@ -82,13 +83,17 @@ func newEgressTestServer(t *testing.T, capture *egressTestCapture) *httptest.Ser
 				}
 			}
 			state := "active"
-			if strings.HasPrefix(input.Domains[0], "*.") {
+			if input.AllowAll || (len(input.Domains) > 0 && strings.HasPrefix(input.Domains[0], "*.")) {
 				state = "pending_approval"
+			}
+			domains := input.Domains
+			if domains == nil {
+				domains = []string{}
 			}
 			w.WriteHeader(http.StatusCreated)
 			out := map[string]any{
 				"id": "44444444-4444-4444-8444-444444444444", "workspace": "alice",
-				"domains": input.Domains, "note": input.Note, "state": state, "reason": "",
+				"allow_all": input.AllowAll, "domains": domains, "note": input.Note, "state": state, "reason": "",
 				"requested_by": "alice", "decided_by": nil, "decided_at": nil,
 				"created_at": "2026-12-27T11:00:00Z", "updated_at": "2026-12-27T11:00:00Z", "revoked_at": nil,
 			}
@@ -143,8 +148,8 @@ func TestWorkspaceEgressShowAndList(t *testing.T) {
 		"HTTPS_PROXY=http://cloud-egress.soulink-cloud-agent.svc.cluster.local:3128",
 		"NO_PROXY=localhost,127.0.0.1,.svc,.cluster.local",
 		"公开服务（2）", "github", "GitHub", "*.githubusercontent.com", "免费", "计量",
-		"我的许可（3）", "11111111-1111-4111-8111-111111111111", "api.partner.test", "已生效", "全部环境", "app/dev",
-		"待审批", "已驳回", "不符合合规要求",
+		"我的许可（4）", "11111111-1111-4111-8111-111111111111", "api.partner.test", "已生效", "全部环境", "app/dev",
+		"待审批", "已驳回", "不符合合规要求", "全域名（不限域名）",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("show missing %q:\n%s", want, out)
@@ -183,7 +188,7 @@ func TestWorkspaceEgressShowAndList(t *testing.T) {
 	var listed struct {
 		Items []cloudEgressGrant `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Items) != 3 || listed.Items[0].ID == "" {
+	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Items) != 4 || listed.Items[0].ID == "" {
 		t.Fatalf("grant list json err=%v out=%s", err, out)
 	}
 }
@@ -244,6 +249,33 @@ func TestWorkspaceEgressGrantCreateAndRevoke(t *testing.T) {
 		t.Fatalf("create json err=%v out=%s", err, out)
 	}
 
+	// 全域名许可：不带 domains，必须人工审核。
+	out, err = runCloud(t, srv.URL, "workspace", "egress", "grant", "create", "--all", "--env", "app/dev", "--note", "重要任务全出网")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"已提交出口许可", "待审批", "全域名（不限域名）", "人工审核", "app/dev"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("create allow_all missing %q:\n%s", want, out)
+		}
+	}
+	capture.mu.Lock()
+	body, input, key3, keyN := string(capture.createBody), capture.createInput, capture.idempotency, capture.idempotencyN
+	capture.mu.Unlock()
+	if !input.AllowAll || len(input.Domains) != 0 || input.Note != "重要任务全出网" || len(input.Environments) != 1 {
+		t.Fatalf("allow_all input: %+v", input)
+	}
+	if !strings.Contains(body, `"allow_all":true`) || strings.Contains(body, `"domains"`) {
+		t.Fatalf("allow_all body: %s", body)
+	}
+	if len(key3) != 36 || key3 == key || keyN != 4 {
+		t.Fatalf("idempotency key3=%q calls=%d", key3, keyN)
+	}
+	out, err = runCloud(t, srv.URL, "workspace", "egress", "grant", "create", "--all", "--note", "重要任务全出网", "--json")
+	if err != nil || !strings.Contains(out, `"allow_all": true`) || !strings.Contains(out, `"state": "pending_approval"`) {
+		t.Fatalf("create allow_all json err=%v out=%s", err, out)
+	}
+
 	// 用法错误（不请求服务端）。
 	for _, tc := range []struct {
 		name string
@@ -252,6 +284,7 @@ func TestWorkspaceEgressGrantCreateAndRevoke(t *testing.T) {
 	}{
 		{"missing domains", []string{"workspace", "egress", "grant", "create"}, "domains"},
 		{"blank domains", []string{"workspace", "egress", "grant", "create", "--domains", " , "}, "至少一个"},
+		{"all with domains", []string{"workspace", "egress", "grant", "create", "--all", "--domains", "ok.test"}, "不能同时使用"},
 		{"bad env", []string{"workspace", "egress", "grant", "create", "--domains", "ok.test", "--env", "app"}, "项目/环境"},
 		{"scheme in domain", []string{"workspace", "egress", "grant", "create", "--domains", "http://ok.test"}, "不要包含协议"},
 	} {

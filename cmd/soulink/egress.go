@@ -30,6 +30,7 @@ type cloudEgressPublicService struct {
 type cloudEgressGrant struct {
 	ID           string             `json:"id"`
 	Workspace    string             `json:"workspace"`
+	AllowAll     bool               `json:"allow_all"`
 	Domains      []string           `json:"domains"`
 	Environments []cloudEgressScope `json:"environments"`
 	Note         string             `json:"note"`
@@ -53,7 +54,8 @@ type cloudWorkspaceEgress struct {
 }
 
 type egressGrantInput struct {
-	Domains      []string           `json:"domains"`
+	AllowAll     bool               `json:"allow_all,omitempty"`
+	Domains      []string           `json:"domains,omitempty"`
 	Environments []cloudEgressScope `json:"environments,omitempty"`
 	Note         string             `json:"note,omitempty"`
 }
@@ -129,9 +131,16 @@ func egressScopeText(scopes []cloudEgressScope) string {
 	return strings.Join(parts, ", ")
 }
 
+func egressGrantTargetText(g cloudEgressGrant) string {
+	if g.AllowAll {
+		return "全域名（不限域名）"
+	}
+	return strings.Join(g.Domains, ", ")
+}
+
 func writeEgressGrantTable(cmd *cobra.Command, grants []cloudEgressGrant) error {
 	if len(grants) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "当前空间还没有出口许可；使用 `soulink workspace egress grant create --domains <域名>` 申请。")
+		fmt.Fprintln(cmd.OutOrStdout(), "当前空间还没有出口许可；使用 `soulink workspace egress grant create --domains <域名>` 申请，或用 `--all` 申请全域名许可。")
 		return nil
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
@@ -142,7 +151,7 @@ func writeEgressGrantTable(cmd *cobra.Command, grants []cloudEgressGrant) error 
 			reason = g.Reason
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			g.ID, strings.Join(g.Domains, ", "), egressGrantStateLabel(g.State),
+			g.ID, egressGrantTargetText(g), egressGrantStateLabel(g.State),
 			egressScopeText(g.Environments), reason, formatCloudTime(g.CreatedAt))
 	}
 	return w.Flush()
@@ -291,6 +300,7 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 		Short: "管理本空间的外部域名访问许可",
 		Long: "管理本空间的外部域名访问许可。许可按空间归属，可用 --env 限定到若干 项目/环境（不指定则对整个空间生效）。\n\n" +
 			"普通域名（example.com）与单级泛域名（*.example.com）均可申请；泛域名必须由平台管理员人工审核，即使平台处于自动生效模式。" +
+			"也可用 `grant create --all` 申请全域名许可（不限域名），仍经由出口代理且仅支持公网 HTTP/HTTPS 80/443，必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可。" +
 			"同一空间内待审批/已生效许可的域名不可重叠；空间最多 20 条未撤销许可，单个许可最多 50 个域名。",
 	}
 	egress.AddCommand(grant)
@@ -324,18 +334,30 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 	create := &cobra.Command{
 		Use:     "create",
 		Aliases: []string{"request"},
-		Short:   "申请外部域名访问许可（支持普通域名与单级泛域名）",
-		Long: "申请外部域名访问许可。域名以 --domains 提供（逗号分隔或重复指定），例如：\n" +
+		Short:   "申请出口许可（指定域名，或用 --all 申请全域名许可）",
+		Long: "申请出口许可。域名以 --domains 提供（逗号分隔或重复指定），例如：\n" +
 			"  soulink workspace egress grant create --domains api.example.com\n" +
 			"  soulink workspace egress grant create --domains '*.example.com' --env app/dev --note 对接外部 API\n\n" +
-			"不支持 IP、localhost、内部后缀（.local/.internal/.svc/.cluster.local）与 *.soulink.cam。\n" +
-			"平台为自动审批模式时，普通域名提交后立即生效；泛域名或人工审批模式需平台管理员审核，之后通过 `grant list` 查看状态。",
+			"也可用 --all 申请全域名许可（不限域名），仍经由出口代理、仅 80/443、保留 SSRF 防护与审计：\n" +
+			"  soulink workspace egress grant create --all --env app/dev --note 重要任务需要访问多个外部 API\n" +
+			"全域名许可必须由平台管理员人工审核；每个空间同一时间只能有 1 条未撤销的全域名许可，可用 --env 限定作用环境。\n\n" +
+			"域名不支持 IP、localhost、内部后缀（.local/.internal/.svc/.cluster.local）与 *.soulink.cam。\n" +
+			"平台为自动审批模式时，普通域名提交后立即生效；泛域名、全域名或人工审批模式需平台管理员审核，之后通过 `grant list` 查看状态。",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			allowAll, _ := cmd.Flags().GetBool("all")
 			rawDomains, _ := cmd.Flags().GetStringSlice("domains")
-			domains, err := normalizeEgressDomains(rawDomains)
-			if err != nil {
-				return err
+			var domains []string
+			if allowAll {
+				if len(rawDomains) > 0 {
+					return usagef("--all 与 --domains 不能同时使用：全域名许可不接受域名列表")
+				}
+			} else {
+				var err error
+				domains, err = normalizeEgressDomains(rawDomains)
+				if err != nil {
+					return err
+				}
 			}
 			rawScopes, _ := cmd.Flags().GetStringArray("env")
 			scopes, err := egressScopesFromFlags(rawScopes)
@@ -352,7 +374,7 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 			if err != nil {
 				return err
 			}
-			input := egressGrantInput{Domains: domains, Environments: scopes, Note: note}
+			input := egressGrantInput{AllowAll: allowAll, Domains: domains, Environments: scopes, Note: note}
 			headers := http.Header{}
 			headers.Set("Idempotency-Key", key)
 			var out cloudEgressGrant
@@ -368,32 +390,36 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 			if len(out.Environments) > 0 {
 				scopeText = fmt.Sprintf("，作用范围：%s", egressScopeText(out.Environments))
 			}
+			target := egressGrantTargetText(out)
 			switch out.State {
 			case "active":
 				_, err = fmt.Fprintf(stdout, "已创建出口许可 %s（状态：%s，域名：%s%s）\n",
-					out.ID, egressGrantStateLabel(out.State), strings.Join(out.Domains, ", "), scopeText)
+					out.ID, egressGrantStateLabel(out.State), target, scopeText)
 			case "pending_approval":
 				if _, err = fmt.Fprintf(stdout, "已提交出口许可 %s（状态：%s，域名：%s%s）\n",
-					out.ID, egressGrantStateLabel(out.State), strings.Join(out.Domains, ", "), scopeText); err != nil {
+					out.ID, egressGrantStateLabel(out.State), target, scopeText); err != nil {
 					return err
 				}
-				if egressHasWildcard(out.Domains) {
+				switch {
+				case out.AllowAll:
+					_, err = fmt.Fprintln(stdout, "全域名许可必须由平台管理员人工审核；批准后才会生效，可通过 `soulink workspace egress show` 查看状态。")
+				case egressHasWildcard(out.Domains):
 					_, err = fmt.Fprintln(stdout, "泛域名必须由平台管理员人工审核；审批通过后才会生效，可通过 `soulink workspace egress show` 查看状态。")
-				} else {
+				default:
 					_, err = fmt.Fprintln(stdout, "当前空间需人工审批；审批通过后才会生效，可通过 `soulink workspace egress show` 查看状态。")
 				}
 			default:
 				_, err = fmt.Fprintf(stdout, "已提交出口许可 %s（状态：%s，域名：%s%s）\n",
-					out.ID, egressGrantStateLabel(out.State), strings.Join(out.Domains, ", "), scopeText)
+					out.ID, egressGrantStateLabel(out.State), target, scopeText)
 			}
 			return err
 		},
 	}
 	workspaceFlag(create)
 	create.Flags().StringSlice("domains", nil, "外部域名列表，逗号分隔或重复指定（如 example.com,*.example.com）")
+	create.Flags().Bool("all", false, "申请全域名许可（不限域名；仍需人工审核，仅公网 HTTP/HTTPS 80/443，经出口代理）")
 	create.Flags().StringArray("env", nil, "限定生效的环境，格式为 项目/环境，可重复指定；不指定则整个空间生效")
 	create.Flags().String("note", "", "申请说明（最多 300 个字符）")
-	_ = create.MarkFlagRequired("domains")
 	addJSONFlag(create)
 	grant.AddCommand(create)
 
@@ -423,7 +449,7 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 			if wantJSON(cmd) {
 				return writeRawJSON(cmd, raw)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "出口许可 %s 已撤销（域名：%s）\n", out.ID, strings.Join(out.Domains, ", "))
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "出口许可 %s 已撤销（域名：%s）\n", out.ID, egressGrantTargetText(out))
 			return err
 		},
 	}

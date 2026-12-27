@@ -230,12 +230,14 @@ soulink workspace egress show [--json]
 soulink workspace egress grant list [--json]
 soulink workspace egress grant create --domains api.example.com [--env proj1/dev ...] [--note "..."] [--json]
 soulink workspace egress grant create --domains '*.example.com' [--env proj1/dev] [--json]
+soulink workspace egress grant create --all [--env proj1/dev ...] [--note "..."] [--json]
 soulink workspace egress grant revoke <许可ID> --yes [--json]
 ```
 
 - 租户环境默认阻断外部出站；应用 Pod 需设置 `HTTP_PROXY`/`HTTPS_PROXY=http://cloud-egress.soulink-cloud-agent.svc.cluster.local:3128` 与排除集群内部域名的 `NO_PROXY`，流量才会经平台出口代理访问外部。
 - 许可按空间归属，`--env 项目/环境` 可重复限定作用环境（不指定则整个空间）；平台公开服务目录对所有租户生效，无需申请。
 - 普通域名在平台自动生效模式下提交即生效；泛域名（`*.example.com`，仅单级）与人工审批模式需平台管理员审核。代理仅支持 HTTP/HTTPS 的 80/443 端口，拒绝内网与非公网目标。
+- `--all` 申请全域名许可（不限域名，不能与 `--domains` 同时使用）：仍经由出口代理、仅 80/443、保留 SSRF 防护与审计，但访问任意合法公网域名不再受白名单限制；即使平台为自动生效模式也必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可，可用 `--env` 限定作用环境。
 
 ### kubeconfig
 
