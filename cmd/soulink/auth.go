@@ -49,7 +49,7 @@ Soulink Tunnel 账号（默认服务入口 https://tunnel.soulink.cam）。令�
 
 登录成功后记录账号的用户名（name，如 jason）、sub（Casdoor 用户唯一 ID）、refresh token
 更新时间/过期时间，以及本次登录对应的 Tunnel / Cloud 入口（server_tunnel、server_cloud）；
-后续 soulink http 未显式指定 --server 时优先使用 Tunnel 入口，soulink env 等 Cloud 命令
+后续 soulink http 未显式指定 --server 时优先使用 Tunnel 入口，soulink environment 等 Cloud 命令
 未显式指定 --cloud-server 时优先使用 Cloud 入口，并复用该登录会话访问 Cloud。
 
 可用环境变量：SOULINK_AUTH_ISSUER、SOULINK_AUTH_CLIENT_ID、SOULINK_AUTH_SERVER。`,

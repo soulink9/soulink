@@ -298,7 +298,7 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 	grant := &cobra.Command{
 		Use:   "grant",
 		Short: "管理本空间的外部域名访问许可",
-		Long: "管理本空间的外部域名访问许可。许可按空间归属，可用 --env 限定到若干 项目/环境（不指定则对整个空间生效）。\n\n" +
+		Long: "管理本空间的外部域名访问许可。许可按空间归属，可用 --environment 限定到若干 项目/环境（不指定则对整个空间生效；--env 为弃用别名）。\n\n" +
 			"普通域名（example.com）与单级泛域名（*.example.com）均可申请；泛域名必须由平台管理员人工审核，即使平台处于自动生效模式。" +
 			"也可用 `grant create --all` 申请全域名许可（不限域名），仍经由出口代理且仅支持公网 HTTP/HTTPS 80/443，必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可。" +
 			"同一空间内待审批/已生效许可的域名不可重叠；空间最多 20 条未撤销许可，单个许可最多 50 个域名。",
@@ -337,10 +337,10 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 		Short:   "申请出口许可（指定域名，或用 --all 申请全域名许可）",
 		Long: "申请出口许可。域名以 --domains 提供（逗号分隔或重复指定），例如：\n" +
 			"  soulink workspace egress grant create --domains api.example.com\n" +
-			"  soulink workspace egress grant create --domains '*.example.com' --env app/dev --note 对接外部 API\n\n" +
+			"  soulink workspace egress grant create --domains '*.example.com' --environment app/dev --note 对接外部 API\n\n" +
 			"也可用 --all 申请全域名许可（不限域名），仍经由出口代理、仅 80/443、保留 SSRF 防护与审计：\n" +
-			"  soulink workspace egress grant create --all --env app/dev --note 重要任务需要访问多个外部 API\n" +
-			"全域名许可必须由平台管理员人工审核；每个空间同一时间只能有 1 条未撤销的全域名许可，可用 --env 限定作用环境。\n\n" +
+			"  soulink workspace egress grant create --all --environment app/dev --note 重要任务需要访问多个外部 API\n" +
+			"全域名许可必须由平台管理员人工审核；每个空间同一时间只能有 1 条未撤销的全域名许可，可用 --environment 限定作用环境。\n\n" +
 			"域名不支持 IP、localhost、内部后缀（.local/.internal/.svc/.cluster.local）与 *.soulink.cam。\n" +
 			"平台为自动审批模式时，普通域名提交后立即生效；泛域名、全域名或人工审批模式需平台管理员审核，之后通过 `grant list` 查看状态。",
 		Args: cobra.NoArgs,
@@ -359,7 +359,9 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 					return err
 				}
 			}
-			rawScopes, _ := cmd.Flags().GetStringArray("env")
+			rawScopes, _ := cmd.Flags().GetStringArray("environment")
+			legacyScopes, _ := cmd.Flags().GetStringArray("env")
+			rawScopes = append(rawScopes, legacyScopes...)
 			scopes, err := egressScopesFromFlags(rawScopes)
 			if err != nil {
 				return err
@@ -418,7 +420,9 @@ func addWorkspaceEgressCommands(workspace *cobra.Command, defaultBase string) {
 	workspaceFlag(create)
 	create.Flags().StringSlice("domains", nil, "外部域名列表，逗号分隔或重复指定（如 example.com,*.example.com）")
 	create.Flags().Bool("all", false, "申请全域名许可（不限域名；仍需人工审核，仅公网 HTTP/HTTPS 80/443，经出口代理）")
-	create.Flags().StringArray("env", nil, "限定生效的环境，格式为 项目/环境，可重复指定；不指定则整个空间生效")
+	create.Flags().StringArray("environment", nil, "限定生效的环境，格式为 项目/环境，可重复指定；不指定则整个空间生效")
+	create.Flags().StringArray("env", nil, "已弃用：请改用 --environment")
+	_ = create.Flags().MarkDeprecated("env", "请使用 --environment")
 	create.Flags().String("note", "", "申请说明（最多 300 个字符）")
 	addJSONFlag(create)
 	grant.AddCommand(create)

@@ -221,8 +221,8 @@ func TestWorkspaceEgressGrantCreateAndRevoke(t *testing.T) {
 		t.Fatalf("idempotency key=%q calls=%d", key, keyN)
 	}
 
-	// 泛域名 + 作用域（重复 --env 去重）：必须人工审核。
-	out, err = runCloud(t, srv.URL, "workspace", "egress", "grant", "create", "--domains", "*.example.com", "--env", "app/dev", "--env", "app/prod", "--env", "app/dev")
+	// 泛域名 + 作用域（重复 --environment 去重）：必须人工审核。
+	out, err = runCloud(t, srv.URL, "workspace", "egress", "grant", "create", "--domains", "*.example.com", "--environment", "app/dev", "--environment", "app/prod", "--environment", "app/dev")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestWorkspaceEgressGrantCreateAndRevoke(t *testing.T) {
 		{"missing domains", []string{"workspace", "egress", "grant", "create"}, "domains"},
 		{"blank domains", []string{"workspace", "egress", "grant", "create", "--domains", " , "}, "至少一个"},
 		{"all with domains", []string{"workspace", "egress", "grant", "create", "--all", "--domains", "ok.test"}, "不能同时使用"},
-		{"bad env", []string{"workspace", "egress", "grant", "create", "--domains", "ok.test", "--env", "app"}, "项目/环境"},
+		{"bad env", []string{"workspace", "egress", "grant", "create", "--domains", "ok.test", "--environment", "app"}, "项目/环境"},
 		{"scheme in domain", []string{"workspace", "egress", "grant", "create", "--domains", "http://ok.test"}, "不要包含协议"},
 	} {
 		_, err := runCloud(t, srv.URL, tc.args...)

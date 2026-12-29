@@ -40,13 +40,13 @@ func TestProjectAndEnvCommands(t *testing.T) {
 		case "GET /v1/workspaces/alice/projects":
 			fmt.Fprint(w, `{"projects":[{"name":"personal","environments":[{"name":"default","personal_default":true,"suggested_cluster":"west","status":"planned"}]}]}`)
 		case "GET /v1/workspaces/wk1/projects":
-			fmt.Fprint(w, `{"projects":[{"name":"proj1","can_create_environment":true,"environments":[{"name":"test","cluster":"local","status":"failed","namespace":"e-wk1-proj1-test"},{"name":"ready-env","cluster":"local","status":"ready","observed_status":"ready","namespace":"e-wk1-proj1-ready-env"}]},{"name":"empty","can_create_environment":true,"environments":[]}]}`)
+			fmt.Fprint(w, `{"projects":[{"name":"proj1","can_create_environment":true,"environments":[{"name":"test","cluster":"local","status":"failed","namespace":"e-wk1-proj1-test"},{"name":"ready-env","cluster":"local","status":"ready","observed_status":"ready","namespace":"e-wk1-proj1-ready-env"}]},{"name":"empty","can_create_environment":true,"environments":[]}],"clusters":["local","west"],"inventory":[{"name":"local","region":"本地","state":"online","accepting":true,"ingress_zone":"cloud.soulink.cam"},{"name":"west","region":"西部","state":"offline","accepting":false}],"capacity":[{"cluster":"local","cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648,"storage_bytes":5368709120,"remaining":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648,"storage_bytes":5368709120}}]}`)
 		case "POST /v1/workspaces/wk1/projects":
 			fmt.Fprint(w, `{"name":"proj1","environments":[]}`)
 		case "POST /v1/workspaces/wk1/projects/proj1/environments":
 			fmt.Fprint(w, `{"name":"test","cluster":"local","status":"planned"}`)
 		case "GET /v1/workspaces/wk1/projects/proj1/environments/test":
-			fmt.Fprint(w, `{"name":"test","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-test","status":"failed","observed_status":"failed","cluster_state":"online","spec":"small","quota":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648,"storage_bytes":5368709120},"can":{"read_resources":true,"read_logs":false,"manage_resources":false,"admin_namespace":false,"retry":true,"delete":true},"diagnostics":{"step":"namespace","attempts":2,"lease_active":false,"retryable":true},"created_at":"2026-12-20T08:00:00Z","last_sync_at":"2026-12-20T08:05:00Z","reason":"执行失败"}`)
+			fmt.Fprint(w, `{"name":"test","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-test","status":"failed","observed_status":"failed","cluster_state":"online","spec":"small","ingress_zone":"cloud.soulink.cam","quota":{"cpu_millicores":1000,"memory_bytes":1073741824,"ephemeral_storage_bytes":2147483648,"storage_bytes":5368709120},"can":{"read_resources":true,"read_logs":false,"manage_resources":false,"admin_namespace":false,"retry":true,"delete":true},"diagnostics":{"step":"namespace","attempts":2,"lease_active":false,"retryable":true},"created_at":"2026-12-20T08:00:00Z","last_sync_at":"2026-12-20T08:05:00Z","reason":"执行失败"}`)
 		case "GET /v1/workspaces/wk1/projects/proj1/environments/ready-env":
 			fmt.Fprint(w, `{"name":"ready-env","cluster":"local","source":"provisioned","namespace":"e-wk1-proj1-ready-env","status":"ready","observed_status":"ready"}`)
 		case "POST /v1/workspaces/wk1/projects/proj1/environments/test/provision",
@@ -75,35 +75,39 @@ func TestProjectAndEnvCommands(t *testing.T) {
 		fail bool
 		code int
 	}{
-		{[]string{"env", "list"}, "候选 west", false, 0},
-		{[]string{"env", "list", "--workspace", "wk1"}, "失败", false, 0},
-		{[]string{"env", "list", "--workspace", "wk1", "--json"}, `"projects"`, false, 0},
+		{[]string{"environment", "list"}, "候选 west", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "入口区域", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "平台短域名", false, 0},
+		{[]string{"cluster", "list", "--workspace", "wk1"}, "cloud.soulink.cam", false, 0},
+		{[]string{"cluster", "list", "--workspace", "wk1"}, "推荐", false, 0},
+		{[]string{"environment", "list", "--workspace", "wk1"}, "失败", false, 0},
+		{[]string{"environment", "list", "--workspace", "wk1", "--json"}, `"projects"`, false, 0},
 		{[]string{"project", "list", "--workspace", "wk1"}, "empty", false, 0},
 		{[]string{"project", "list", "--workspace", "wk1", "--json"}, `"name": "empty"`, false, 0},
 		{[]string{"project", "create", "proj1", "--workspace", "wk1"}, "已创建项目 proj1", false, 0},
 		{[]string{"project", "create", "Bad"}, "名称", true, exitUsage},
-		{[]string{"env", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local"}, "待开通", false, 0},
-		{[]string{"env", "create", "proj1/test", "--workspace", "wk1"}, "cluster", true, exitUsage},
-		{[]string{"env", "create", longTarget, "--workspace", "wk1", "--cluster", "local"}, "Namespace", true, exitUsage},
-		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "e-wk1-proj1-test", false, 0},
-		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "查看资源=是", false, 0},
-		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "步骤 namespace", false, 0},
-		{[]string{"env", "show", "proj1/test", "--workspace", "wk1"}, "5 GiB 持久存储", false, 0},
-		{[]string{"env", "show", "proj1/test", "--workspace", "wk1", "--json"}, `"observed_status": "failed"`, false, 0},
-		{[]string{"env", "provision", "proj1/test", "--workspace", "wk1"}, "env retry", true, exitFailure},
-		{[]string{"env", "provision", "proj1/ready-env", "--workspace", "wk1"}, "开通中", false, 0},
-		{[]string{"env", "retry", "proj1/ready-env", "--workspace", "wk1"}, "仅开通失败", true, exitFailure},
-		{[]string{"env", "retry", "proj1/test", "--workspace", "wk1"}, "开通中", false, 0},
-		{[]string{"env", "delete", "proj1/test", "--workspace", "wk1"}, "--yes", true, exitUsage},
-		{[]string{"env", "delete", "proj1/test", "--workspace", "wk1", "--yes"}, "待删除", false, 0},
+		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local"}, "待开通", false, 0},
+		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1"}, "自动选址", false, 0},
+		{[]string{"environment", "create", longTarget, "--workspace", "wk1", "--cluster", "local"}, "Namespace", true, exitUsage},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "e-wk1-proj1-test", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "查看资源=是", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "步骤 namespace", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "5 GiB 持久存储", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1", "--json"}, `"observed_status": "failed"`, false, 0},
+		{[]string{"environment", "provision", "proj1/test", "--workspace", "wk1"}, "environment retry", true, exitFailure},
+		{[]string{"environment", "provision", "proj1/ready-env", "--workspace", "wk1"}, "开通中", false, 0},
+		{[]string{"environment", "retry", "proj1/ready-env", "--workspace", "wk1"}, "仅开通失败", true, exitFailure},
+		{[]string{"environment", "retry", "proj1/test", "--workspace", "wk1"}, "开通中", false, 0},
+		{[]string{"environment", "delete", "proj1/test", "--workspace", "wk1"}, "--yes", true, exitUsage},
+		{[]string{"environment", "delete", "proj1/test", "--workspace", "wk1", "--yes"}, "待删除", false, 0},
 		{[]string{"project", "delete", "proj1", "--workspace", "wk1", "--yes"}, "项目内仍有未删除的环境", true, exitConflict},
 		{[]string{"project", "delete", "empty", "--workspace", "wk1"}, "--yes", true, exitUsage},
 		{[]string{"project", "delete", "empty", "--workspace", "wk1", "--yes"}, "已删除项目 empty", false, 0},
-		{[]string{"env", "list", "--workspace", "missing"}, "未找到", true, exitConflict},
-		{[]string{"env", "list", "--workspace="}, "空间名称", true, exitUsage},
-		{[]string{"env", "--help"}, "delete", false, 0},
-		{[]string{"env", "--help"}, "show", false, 0},
-		{[]string{"__complete", "env", "pr"}, "provision", false, 0},
+		{[]string{"environment", "list", "--workspace", "missing"}, "未找到", true, exitConflict},
+		{[]string{"environment", "list", "--workspace="}, "空间名称", true, exitUsage},
+		{[]string{"environment", "--help"}, "delete", false, 0},
+		{[]string{"environment", "--help"}, "show", false, 0},
+		{[]string{"__complete", "environment", "pr"}, "provision", false, 0},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -143,8 +147,8 @@ func TestEnvDeleteProductionConfirmation(t *testing.T) {
 	defer srv.Close()
 
 	for _, args := range [][]string{
-		{"env", "delete", "app/prod"},
-		{"env", "delete", "app/prod", "--confirm", "other"},
+		{"environment", "delete", "app/prod"},
+		{"environment", "delete", "app/prod", "--confirm", "other"},
 	} {
 		_, err := runCloud(t, srv.URL, args...)
 		if err == nil || exitCodeOf(err) != exitUsage || !strings.Contains(err.Error(), "--confirm prod") {
@@ -154,7 +158,7 @@ func TestEnvDeleteProductionConfirmation(t *testing.T) {
 	if deletes.Load() != 0 {
 		t.Fatalf("delete request sent without valid confirm: %d", deletes.Load())
 	}
-	out, err := runCloud(t, srv.URL, "env", "delete", "app/prod", "--confirm", "prod", "--purge")
+	out, err := runCloud(t, srv.URL, "environment", "delete", "app/prod", "--confirm", "prod", "--purge")
 	if err != nil || !strings.Contains(out, "待删除") {
 		t.Fatalf("err=%v out=%s", err, out)
 	}
@@ -201,7 +205,7 @@ func TestEnvDeleteWait(t *testing.T) {
 			return "deleted"
 		})
 		defer srv.Close()
-		out, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait", "--json")
+		out, err := runCloud(t, srv.URL, "environment", "delete", "app/dev", "--yes", "--wait", "--json")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +221,7 @@ func TestEnvDeleteWait(t *testing.T) {
 		fastCloudPoll(t)
 		srv, _ := newServer(func(int32) string { return "delete_failed" })
 		defer srv.Close()
-		_, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait")
+		_, err := runCloud(t, srv.URL, "environment", "delete", "app/dev", "--yes", "--wait")
 		if err == nil || exitCodeOf(err) != exitFailure || !strings.Contains(err.Error(), "环境删除失败：Namespace 回收失败") {
 			t.Fatalf("err=%v code=%d", err, exitCodeOf(err))
 		}
@@ -228,7 +232,7 @@ func TestEnvDeleteWait(t *testing.T) {
 		cloudWaitTimeout = 20 * time.Millisecond
 		srv, _ := newServer(func(int32) string { return "deleting" })
 		defer srv.Close()
-		_, err := runCloud(t, srv.URL, "env", "delete", "app/dev", "--yes", "--wait")
+		_, err := runCloud(t, srv.URL, "environment", "delete", "app/dev", "--yes", "--wait")
 		if err == nil || !strings.Contains(err.Error(), "等待环境删除超时") {
 			t.Fatalf("err=%v", err)
 		}

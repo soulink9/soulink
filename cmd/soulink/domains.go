@@ -15,11 +15,13 @@ import (
 var cloudDomainPrefix = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 var domainStateLabels = map[string]string{
-	"pending":  "待生效",
-	"active":   "已生效",
-	"failed":   "生效失败",
-	"revoking": "撤销中",
-	"revoked":  "已撤销",
+	"pending":          "待生效",
+	"pending_approval": "待平台审批",
+	"active":           "已生效",
+	"failed":           "生效失败",
+	"rejected":         "已驳回",
+	"revoking":         "撤销中",
+	"revoked":          "已撤销",
 }
 
 var domainReasonLabels = map[string]string{
@@ -48,11 +50,12 @@ var domainUnavailableLabels = map[string]string{
 	"cluster_zone_unconfigured":   "集群尚未配置入口区域（zone）",
 	"cluster_ingress_unavailable": "集群入口能力不可用",
 	"edge_not_ready":              "集群边缘入口尚未就绪",
-	"environment_not_ready":       "环境尚未就绪，暂不可管理域名",
+	"environment_not_ready":       "环境尚未就绪，暂不可管理入口域名",
 	"environment_not_managed":     "该环境未由 Cloud 托管制备",
 }
 
 type cloudDomain struct {
+	Kind       string     `json:"kind"`
 	Prefix     string     `json:"prefix"`
 	Hostname   string     `json:"hostname"`
 	Zone       string     `json:"zone"`
@@ -92,6 +95,21 @@ func domainReasonLabel(reason string) string {
 
 func validDomainPrefixCmd(prefix, workspace string) bool {
 	return len(prefix) > 0 && len(prefix) <= 30 && len(prefix)+1+len(workspace) <= 63 && cloudDomainPrefix.MatchString(prefix)
+}
+
+func validPlatformPrefixCmd(prefix string) bool {
+	return len(prefix) > 0 && len(prefix) <= 30 && cloudDomainPrefix.MatchString(prefix)
+}
+
+func validIngressPrefixCmd(prefix string) bool {
+	return len(prefix) > 0 && len(prefix) <= 30 && cloudDomainPrefix.MatchString(prefix)
+}
+
+func domainKindLabel(kind string) string {
+	if kind == "platform" {
+		return "平台短域名"
+	}
+	return "租户域名"
 }
 
 func resolveDomainTarget(cmd *cobra.Command, defaultBase, target string) (*cloudClient, string, string, string, error) {
@@ -134,16 +152,17 @@ func domainLastObserved(d cloudDomain) string {
 
 func addDomainCommands(env *cobra.Command, defaultBase string) {
 	domain := &cobra.Command{
-		Use:   "domain",
-		Short: "管理环境域名与入口访问",
-		Long: "管理环境域名（<前缀>-<空间>.<zone>）。域名由平台托管 Ingress 与入口网络策略；" +
-			"创建、改绑与撤销均通过 Cloud API 完成，集群侧异步生效。",
+		Use:   "ingress",
+		Short: "管理环境入口（Ingress）域名与访问",
+		Long: "管理环境入口（Ingress）域名：默认申请租户域名 <前缀>-<空间>.<zone>，直接生效；" +
+			"使用 --platform 可申请平台短域名 <前缀>.<zone>（全局唯一，需平台管理员审批后下发集群）。" +
+			"入口由平台托管 Ingress 与入口网络策略；创建、改绑与撤销均通过 Cloud API 完成，集群侧异步生效。",
 	}
 	env.AddCommand(domain)
 
 	list := &cobra.Command{
 		Use:   "list <项目>/<环境>",
-		Short: "列出环境域名及状态",
+		Short: "列出环境入口域名及状态",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, workspace, project, environment, err := resolveDomainTarget(cmd, defaultBase, args[0])
@@ -165,9 +184,11 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 				}
 			}
 			if out.Zone == "" {
-				fmt.Fprintln(cmd.OutOrStdout(), "集群尚未配置域名入口区域（zone）")
+				fmt.Fprintln(cmd.OutOrStdout(), "集群尚未配置入口区域（zone）")
 			} else {
 				fmt.Fprintf(cmd.OutOrStdout(), "入口区域：%s  上限：%d  已用：%d\n", out.Zone, out.EnvironmentLimit, used)
+				fmt.Fprintf(cmd.OutOrStdout(), "租户域名：<前缀>-%s.%s（直接生效）  平台短域名：<前缀>.%s（需平台审批）\n",
+					workspace, out.Zone, out.Zone)
 			}
 			if !out.Available {
 				reason := "环境或集群入口未就绪"
@@ -188,14 +209,18 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "前缀\t访问地址\t目标\t状态\t原因\t版本\t最近观测")
+			fmt.Fprintln(w, "前缀\t类型\t访问地址\t目标\t状态\t原因\t版本\t最近观测")
 			for _, d := range out.Items {
 				reason := "-"
 				if d.Reason != "" {
 					reason = domainReasonLabel(d.Reason)
 				}
-				fmt.Fprintf(w, "%s\thttps://%s\t%s\t%s\t%s\t%d\t%s\n",
-					d.Prefix, d.Hostname, domainTargetText(d), domainStateLabel(d.State), reason, d.Revision, domainLastObserved(d))
+				kind := d.Kind
+				if kind == "" {
+					kind = "workspace"
+				}
+				fmt.Fprintf(w, "%s\t%s\thttps://%s\t%s\t%s\t%s\t%d\t%s\n",
+					d.Prefix, domainKindLabel(kind), d.Hostname, domainTargetText(d), domainStateLabel(d.State), reason, d.Revision, domainLastObserved(d))
 			}
 			return w.Flush()
 		},
@@ -206,9 +231,12 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 
 	create := &cobra.Command{
 		Use:   "create <项目>/<环境> <前缀>",
-		Short: "申请环境域名（异步生效）",
-		Long: "申请域名 <前缀>-<空间>.<zone>，绑定到同环境内的 ClusterIP Service 端口。" +
-			"前缀需为小写字母、数字或连字符（≤30 字符），不可使用平台保留词。",
+		Short: "申请入口域名（默认租户域名；--platform 申请平台短域名，需审批）",
+		Long: "申请入口域名并绑定到同环境内的 ClusterIP Service 端口。\n" +
+			"默认申请租户域名 <前缀>-<空间>.<zone>，提交后由集群异步生效；" +
+			"加 --platform 申请平台短域名 <前缀>.<zone>（全局唯一，需平台管理员审批，批准后才会下发集群）。\n" +
+			"前缀需为小写字母、数字或连字符（≤30 字符，平台短域名须为单个标签），不可使用平台保留词。\n" +
+			"使用 --dry-run 仅预览完整主机名、可用性与目标，不提交申请。",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			service, _ := cmd.Flags().GetString("service")
@@ -217,22 +245,87 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 			if service == "" || port == "" {
 				return usagef("请通过 --service 与 --port 指定目标 Service 与端口")
 			}
+			platform, _ := cmd.Flags().GetBool("platform")
+			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			client, workspace, project, environment, err := resolveDomainTarget(cmd, defaultBase, args[0])
 			if err != nil {
 				return err
 			}
 			prefix := args[1]
-			if !validDomainPrefixCmd(prefix, workspace) {
+			kind := "workspace"
+			if platform {
+				kind = "platform"
+				if !validPlatformPrefixCmd(prefix) {
+					return usagef("平台短域名前缀须为 1–30 位小写字母、数字或内部短横线（单个标签）")
+				}
+			} else if !validDomainPrefixCmd(prefix, workspace) {
 				return usagef("前缀须为 1–30 位小写字母、数字或内部短横线，且总主机名标签不超过 63 字符")
+			}
+			var current cloudDomainList
+			if _, err := client.request(cmd.Context(), http.MethodGet, domainBasePath(workspace, project, environment), nil, nil, &current); err != nil {
+				return err
+			}
+			if current.Zone == "" {
+				return fmt.Errorf("集群尚未配置入口区域（zone），暂不可申请入口域名")
+			}
+			hostname := prefix + "-" + workspace + "." + current.Zone
+			if kind == "platform" {
+				hostname = prefix + "." + current.Zone
+				if len(hostname) > 253 {
+					return usagef("完整主机名不得超过 253 字符，请缩短前缀")
+				}
+			}
+			unavailable := ""
+			if !current.Available {
+				unavailable = "环境或集群入口未就绪"
+				if current.UnavailableReason != nil && *current.UnavailableReason != "" {
+					if label := domainUnavailableLabels[*current.UnavailableReason]; label != "" {
+						unavailable = label
+					} else {
+						unavailable = *current.UnavailableReason
+					}
+				}
+			}
+			if dryRun {
+				if wantJSON(cmd) {
+					return writeJSONValue(cmd, map[string]any{
+						"kind": kind, "prefix": prefix, "hostname": hostname, "zone": current.Zone,
+						"service": service, "port": port, "available": current.Available,
+						"unavailable_reason": current.UnavailableReason,
+					})
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "预览：%s https://%s -> %s:%s\n",
+					domainKindLabel(kind), hostname, service, port)
+				if current.Available {
+					fmt.Fprintln(cmd.OutOrStdout(), "可用性：可申请")
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "可用性：当前不可申请（%s）\n", unavailable)
+				}
+				if kind == "platform" {
+					fmt.Fprintln(cmd.OutOrStdout(), "提示：平台短域名全局唯一，提交后需平台管理员审批，批准后才会下发集群。")
+				}
+				return nil
+			}
+			if !wantJSON(cmd) {
+				fmt.Fprintf(cmd.OutOrStdout(), "申请 %s：https://%s -> %s:%s\n",
+					domainKindLabel(kind), hostname, service, port)
 			}
 			var out cloudDomain
 			raw, err := client.request(cmd.Context(), http.MethodPost, domainBasePath(workspace, project, environment), nil,
-				map[string]string{"prefix": prefix, "service": service, "port": port}, &out)
+				map[string]string{"kind": kind, "prefix": prefix, "service": service, "port": port}, &out)
 			if err != nil {
 				return err
 			}
 			if wantJSON(cmd) {
 				return writeRawJSON(cmd, raw)
+			}
+			if out.State == "pending_approval" {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "已提交平台短域名 %s（状态：%s，目标：%s，版本 %d）\n",
+					out.Hostname, domainStateLabel(out.State), domainTargetText(out), out.Revision); err != nil {
+					return err
+				}
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "平台短域名需平台管理员审批，批准后才会下发集群生效；可通过 `soulink environment ingress list` 查看状态。")
+				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已提交域名 %s（状态：%s，目标：%s，版本 %d）\n",
 				out.Hostname, domainStateLabel(out.State), domainTargetText(out), out.Revision)
@@ -242,6 +335,8 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 	workspaceFlag(create)
 	create.Flags().String("service", "", "同环境内 ClusterIP Service 名称")
 	create.Flags().String("port", "", "Service 端口号或端口名")
+	create.Flags().Bool("platform", false, "申请平台短域名 <前缀>.<zone>（全局唯一，需平台管理员审批）")
+	create.Flags().Bool("dry-run", false, "仅预览完整主机名、可用性与目标，不提交申请")
 	_ = create.MarkFlagRequired("service")
 	_ = create.MarkFlagRequired("port")
 	addJSONFlag(create)
@@ -249,7 +344,7 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 
 	update := &cobra.Command{
 		Use:   "update <项目>/<环境> <前缀>",
-		Short: "调整域名的目标 Service 与端口",
+		Short: "调整入口域名的目标 Service 与端口",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			service, _ := cmd.Flags().GetString("service")
@@ -263,7 +358,7 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 				return err
 			}
 			prefix := args[1]
-			if !validDomainPrefixCmd(prefix, workspace) {
+			if !validIngressPrefixCmd(prefix) {
 				return usagef("前缀格式不合法")
 			}
 			var out cloudDomain
@@ -291,7 +386,7 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 	remove := &cobra.Command{
 		Use:     "remove <项目>/<环境> <前缀>",
 		Aliases: []string{"rm", "delete"},
-		Short:   "撤销环境域名（前缀退役后不可复用）",
+		Short:   "撤销入口域名或审批申请（前缀退役后不可复用）",
 		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			yes, _ := cmd.Flags().GetBool("yes")
@@ -300,10 +395,10 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 				return err
 			}
 			prefix := args[1]
-			if !validDomainPrefixCmd(prefix, workspace) {
+			if !validIngressPrefixCmd(prefix) {
 				return usagef("前缀格式不合法")
 			}
-			if err := confirmAction(cmd, yes, fmt.Sprintf("确认撤销 %s/%s 的域名前缀 %s？撤销后公网访问不可用且前缀不再复用，输入 y 确认: ", project, environment, prefix)); err != nil {
+			if err := confirmAction(cmd, yes, fmt.Sprintf("确认撤销 %s/%s 的入口域名前缀 %s？撤销后公网访问不可用且前缀不再复用，输入 y 确认: ", project, environment, prefix)); err != nil {
 				return err
 			}
 			var out cloudDomain
@@ -315,10 +410,10 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 				return writeRawJSON(cmd, raw)
 			}
 			if out.State == "revoked" {
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "域名 %s 已撤销\n", out.Hostname)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "入口域名 %s 已撤销\n", out.Hostname)
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "域名 %s 撤销已受理（当前状态：%s，版本 %d）\n",
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "入口域名 %s 撤销已受理（当前状态：%s，版本 %d）\n",
 				out.Hostname, domainStateLabel(out.State), out.Revision)
 			return err
 		},

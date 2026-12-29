@@ -84,7 +84,7 @@ func TestCloudKubeSessionAndKubeconfig(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	out, err := runCloud(t, srv.URL, "env", "kubeconfig", "personal/default")
+	out, err := runCloud(t, srv.URL, "environment", "kubeconfig", "personal/default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestCloudKubeSessionAndKubeconfig(t *testing.T) {
 	}
 
 	// 指定团队空间时通过分页解析空间名称并请求对应环境。
-	out, err = runCloud(t, srv.URL, "env", "kubeconfig", "personal/default", "--workspace", "wk1")
+	out, err = runCloud(t, srv.URL, "environment", "kubeconfig", "personal/default", "--workspace", "wk1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestCloudCredentials(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 		defer srv.Close()
-		_, err := runCloud(t, srv.URL, "env", "list")
+		_, err := runCloud(t, srv.URL, "environment", "list")
 		if err == nil || exitCodeOf(err) != exitAuth || !strings.Contains(err.Error(), "未登录") {
 			t.Fatalf("err=%v code=%d", err, exitCodeOf(err))
 		}

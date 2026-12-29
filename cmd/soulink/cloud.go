@@ -72,7 +72,7 @@ func addCloudCommands(root, authCmd *cobra.Command, defaultBase string) {
 		authCmd = &cobra.Command{Use: "auth", Short: "Log in to Soulink Tunnel"}
 		root.AddCommand(authCmd)
 	}
-	envCmd := &cobra.Command{Use: "env", Short: "管理 Soulink Cloud 环境"}
+	envCmd := &cobra.Command{Use: "environment", Short: "管理 Soulink Cloud 环境（环境即 dev/test/prod 等部署阶段）"}
 	addEnvironmentCommands(root, envCmd, defaultBase)
 	kube := &cobra.Command{
 		Use:   "kubeconfig <项目>/<环境>",

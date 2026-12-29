@@ -63,6 +63,7 @@ type cloudEnv struct {
 	CreatedAt        *time.Time         `json:"created_at"`
 	PersonalDefault  bool               `json:"personal_default"`
 	SuggestedCluster string             `json:"suggested_cluster"`
+	IngressZone      string             `json:"ingress_zone"`
 	Reason           string             `json:"reason"`
 }
 
@@ -72,8 +73,35 @@ type cloudProject struct {
 	Environments         []cloudEnv `json:"environments"`
 }
 
+type cloudClusterInfo struct {
+	Name        string `json:"name"`
+	Region      string `json:"region"`
+	State       string `json:"state"`
+	Accepting   *bool  `json:"accepting"`
+	IngressZone string `json:"ingress_zone"`
+}
+
+type cloudCapacityAmount struct {
+	CPUMillicores         int64 `json:"cpu_millicores"`
+	MemoryBytes           int64 `json:"memory_bytes"`
+	EphemeralStorageBytes int64 `json:"ephemeral_storage_bytes"`
+	StorageBytes          int64 `json:"storage_bytes"`
+}
+
+type cloudWorkspaceCapacity struct {
+	Cluster               string              `json:"cluster"`
+	CPUMillicores         int64               `json:"cpu_millicores"`
+	MemoryBytes           int64               `json:"memory_bytes"`
+	EphemeralStorageBytes int64               `json:"ephemeral_storage_bytes"`
+	StorageBytes          int64               `json:"storage_bytes"`
+	Remaining             cloudCapacityAmount `json:"remaining"`
+}
+
 type cloudOverview struct {
-	Projects []cloudProject `json:"projects"`
+	Projects  []cloudProject           `json:"projects"`
+	Clusters  []string                 `json:"clusters"`
+	Inventory []cloudClusterInfo       `json:"inventory"`
+	Capacity  []cloudWorkspaceCapacity `json:"capacity"`
 }
 
 type cloudSpace struct {
@@ -219,7 +247,7 @@ func formatBytes(n int64) string {
 
 func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "项目/环境\t集群\tNamespace\t状态")
+	fmt.Fprintln(w, "项目/环境\t集群\tNamespace\t入口区域\t状态")
 	for _, p := range projects {
 		for _, e := range p.Environments {
 			target := p.Name + "/" + e.Name
@@ -241,7 +269,11 @@ func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 			if e.Reason != "" {
 				state += "（" + e.Reason + "）"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", target, cluster, ns, state)
+			zone := e.IngressZone
+			if zone == "" {
+				zone = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", target, cluster, ns, zone, state)
 		}
 	}
 	return w.Flush()
@@ -286,6 +318,11 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 		}
 		line("集群状态", label)
 	}
+	if e.IngressZone != "" {
+		line("入口区域", e.IngressZone+"（租户域名 <前缀>-"+space+"."+e.IngressZone+"；平台短域名 <前缀>."+e.IngressZone+" 需平台审批）")
+	} else {
+		line("入口区域", "未配置（无法申请入口域名）")
+	}
 	if e.Spec != "" {
 		line("规格", e.Spec)
 	}
@@ -321,6 +358,105 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 			yesNo(c.ReadResources), yesNo(c.ReadLogs), yesNo(c.ManageResources), yesNo(c.AdminNamespace), yesNo(c.Retry), yesNo(c.Delete)))
 	}
 	return w.Flush()
+}
+
+func clusterAccepts(info cloudClusterInfo) bool {
+	return info.Accepting == nil || *info.Accepting
+}
+
+// clusterCovers reports whether remaining capacity on a cluster fits the
+// default small spec (1 core / 1 GiB memory / 2 GiB ephemeral / 5 GiB storage).
+func clusterCovers(remaining cloudCapacityAmount) bool {
+	return remaining.CPUMillicores >= 1000 && remaining.MemoryBytes >= 1<<30 &&
+		remaining.EphemeralStorageBytes >= 2<<30 && remaining.StorageBytes >= 5<<30
+}
+
+func printClusters(cmd *cobra.Command, overview cloudOverview) error {
+	inventory := map[string]cloudClusterInfo{}
+	for _, c := range overview.Inventory {
+		inventory[c.Name] = c
+	}
+	capacity := map[string]cloudWorkspaceCapacity{}
+	for _, c := range overview.Capacity {
+		capacity[c.Cluster] = c
+	}
+	names := overview.Clusters
+	if len(names) == 0 && len(overview.Inventory) > 0 {
+		for _, c := range overview.Inventory {
+			names = append(names, c.Name)
+		}
+	}
+	if len(names) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "当前没有可供租户使用的集群。")
+		return nil
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "集群\t区域\t状态\t接纳\t入口区域\t剩余容量\t推荐")
+	recommended := ""
+	type row struct {
+		name    string
+		info    cloudClusterInfo
+		cap     *cloudWorkspaceCapacity
+		usable  bool
+		zone    string
+		accepts bool
+	}
+	rows := make([]row, 0, len(names))
+	for _, name := range names {
+		info, hasInfo := inventory[name]
+		if !hasInfo {
+			info = cloudClusterInfo{Name: name}
+		}
+		r := row{name: name, info: info, accepts: clusterAccepts(info)}
+		r.zone = info.IngressZone
+		if r.zone == "" {
+			r.zone = "-"
+		}
+		if c, ok := capacity[name]; ok {
+			r.cap = &c
+		}
+		r.usable = r.accepts && info.State == "online" && r.cap != nil && clusterCovers(r.cap.Remaining)
+		if r.usable && recommended == "" {
+			recommended = name
+		}
+		rows = append(rows, r)
+	}
+	for _, r := range rows {
+		state := clusterStateLabels[r.info.State]
+		if state == "" {
+			if r.info.State == "" {
+				state = "未知"
+			} else {
+				state = r.info.State
+			}
+		}
+		accepts := "是"
+		if !r.accepts {
+			accepts = "否"
+		}
+		remaining := "未配置容量许可"
+		if r.cap != nil {
+			remaining = fmt.Sprintf("%s / %s 内存 / %s 临时盘 / %s 持久存储",
+				formatCPU(r.cap.Remaining.CPUMillicores), formatBytes(r.cap.Remaining.MemoryBytes),
+				formatBytes(r.cap.Remaining.EphemeralStorageBytes), formatBytes(r.cap.Remaining.StorageBytes))
+			if !clusterCovers(r.cap.Remaining) {
+				remaining += "（small 不足）"
+			}
+		}
+		recommendedText := "-"
+		if r.name == recommended {
+			recommendedText = "推荐"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.name, r.info.Region, state, accepts, r.zone, remaining, recommendedText)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if recommended != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "推荐顺序按平台优先级、在线状态与空间容量（默认 small 规格）计算；创建环境时省略 --cluster 即自动选择。\n")
+	}
+	return nil
 }
 
 func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
@@ -440,6 +576,37 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 	addJSONFlag(projectDelete)
 	project.AddCommand(projectDelete)
 
+	// 集群命令：展示可供租户选择的集群、容量与入口区域。
+	clusterCmd := &cobra.Command{Use: "cluster", Short: "查看可供租户使用的集群"}
+	root.AddCommand(clusterCmd)
+	clusterList := &cobra.Command{
+		Use:   "list",
+		Short: "列出可用集群、状态、入口区域与容量余量（按平台优先级排序）",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := newCloudClient(cmd, defaultBase)
+			if err != nil {
+				return err
+			}
+			space, err := resolveWorkspace(cmd, client)
+			if err != nil {
+				return err
+			}
+			var overview cloudOverview
+			raw, err := client.request(cmd.Context(), http.MethodGet, projectsPath(space.name), nil, nil, &overview)
+			if err != nil {
+				return err
+			}
+			if wantJSON(cmd) {
+				return writeRawJSON(cmd, raw)
+			}
+			return printClusters(cmd, overview)
+		},
+	}
+	workspaceFlag(clusterList)
+	addJSONFlag(clusterList)
+	clusterCmd.AddCommand(clusterList)
+
 	// 环境命令
 	envList := &cobra.Command{
 		Use:   "list",
@@ -512,8 +679,8 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			}
 			cluster, _ := cmd.Flags().GetString("cluster")
 			cluster = strings.TrimSpace(cluster)
-			if cluster == "" {
-				return usagef("请通过 --cluster 指定目标集群")
+			if cluster != "" && !validCloudName(cluster) {
+				return usagef("目标集群名称不合法")
 			}
 			client, err := newCloudClient(cmd, defaultBase)
 			if err != nil {
@@ -526,23 +693,27 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			if len(space.name)+len(project)+len(environment)+4 > 63 {
 				return usagef("组合后的 Namespace 不得超过 63 位")
 			}
+			body := map[string]any{"name": environment}
+			autoCluster := cluster == ""
+			if !autoCluster {
+				body["cluster"] = cluster
+			}
 			var out cloudEnv
-			raw, err := client.request(cmd.Context(), http.MethodPost, envsPath(space.name, project), nil, map[string]string{
-				"name":    environment,
-				"cluster": cluster,
-			}, &out)
+			raw, err := client.request(cmd.Context(), http.MethodPost, envsPath(space.name, project), nil, body, &out)
 			if err != nil {
 				return err
 			}
 			if wantJSON(cmd) {
 				return writeRawJSON(cmd, raw)
 			}
+			if autoCluster {
+				fmt.Fprintf(cmd.OutOrStdout(), "未指定 --cluster，已由平台自动选址（%s）\n", out.Cluster)
+			}
 			return printEnvs(cmd, []cloudProject{{Name: project, Environments: []cloudEnv{out}}})
 		},
 	}
 	workspaceFlag(envCreate)
-	envCreate.Flags().String("cluster", "", "目标集群")
-	_ = envCreate.MarkFlagRequired("cluster")
+	envCreate.Flags().String("cluster", "", "目标集群；省略时由平台按优先级、在线状态与空间容量自动选择")
 	addJSONFlag(envCreate)
 	env.AddCommand(envCreate)
 
@@ -576,7 +747,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 						return errors.New("仅开通失败的环境可以重试")
 					}
 				} else if current.Status == "failed" {
-					return errors.New("请使用 `soulink env retry` 重试失败的环境")
+					return errors.New("请使用 `soulink environment retry` 重试失败的环境")
 				}
 				var out cloudEnv
 				raw, err := client.request(cmd.Context(), http.MethodPost, envPath(space.name, project, environment)+"/provision", nil, nil, &out)
@@ -655,7 +826,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 							reason = "未返回原因"
 						}
 						if reason == "pvc_present" {
-							return fmt.Errorf("环境删除失败：pvc_present（环境内仍有 PVC；确认清除数据请使用 `soulink env delete %s/%s --purge` 重试）", project, environment)
+							return fmt.Errorf("环境删除失败：pvc_present（环境内仍有 PVC；确认清除数据请使用 `soulink environment delete %s/%s --purge` 重试）", project, environment)
 						}
 						return fmt.Errorf("环境删除失败：%s", reason)
 					}
@@ -689,7 +860,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "环境 %s/%s 删除已受理（当前状态：%s）\n", project, environment, envStatusLabel(status)); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "可使用 `soulink env show` 查看进度，或加 --wait 等待完成。")
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "可使用 `soulink environment show` 查看进度，或加 --wait 等待完成。")
 			return err
 		},
 	}

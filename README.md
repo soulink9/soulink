@@ -62,7 +62,7 @@ soulink http 3000 --subdomain myapp
 
 - 默认登录身份服务：`https://auth.soulink.cam`，走 OAuth2 授权码 + PKCE，本机回环回调 `127.0.0.1:53682`。
 - 登录默认使用并记录 Tunnel 入口 `https://tunnel.soulink.cam` 与 Cloud 入口 `https://cloud.soulink.cam`；后续未显式指定 `--server` / `--cloud-server` 时自动沿用。
-- 凭据保存在 `~/.soulink/auth.yaml`（权限 `0600`），access token 临期自动用 refresh token 刷新，无需手工管理令牌；`soulink env` 等 Cloud 命令也直接复用该登录会话。
+- 凭据保存在 `~/.soulink/auth.yaml`（权限 `0600`），access token 临期自动用 refresh token 刷新，无需手工管理令牌；`soulink environment` 等 Cloud 命令也直接复用该登录会话。
 - 控制台 UI：<https://tunnel.soulink.cam>，可查看隧道、实时用量与当前配额。
 
 ### 方式 B：免登录 guest（临时分享）
@@ -183,23 +183,39 @@ Cloud 地址优先级：`--cloud-server` > `SOULINK_CLOUD_SERVER` > 配置文件
 ### 环境与项目
 
 ```bash
-soulink env list [--json]
-soulink env show proj1/test --workspace wk1 [--json]
+soulink cluster list [--workspace wk1] [--json]
+soulink environment list [--json]
+soulink environment show proj1/test --workspace wk1 [--json]
 soulink project list --workspace wk1 [--json]
 soulink project create proj1 --workspace wk1 [--json]
-soulink env create proj1/test --workspace wk1 --cluster local [--json]
-soulink env provision proj1/test --workspace wk1 [--json]
-soulink env retry proj1/test --workspace wk1 [--json]
-soulink env delete proj1/test --workspace wk1 --yes [--wait] [--json]
-soulink env delete proj1/prod --workspace wk1 --confirm prod --wait
+soulink environment create proj1/test --workspace wk1 [--cluster local] [--json]
+soulink environment provision proj1/test --workspace wk1 [--json]
+soulink environment retry proj1/test --workspace wk1 [--json]
+soulink environment delete proj1/test --workspace wk1 --yes [--wait] [--json]
+soulink environment delete proj1/prod --workspace wk1 --confirm prod --wait
 soulink project delete empty --workspace wk1 --yes
 ```
 
-- 个人默认环境首次申请时由服务端自动选择集群；候选不表示已预留。
+- `soulink cluster list` 显示可用集群的名称、区域、状态、是否接纳、入口区域（zone）与空间剩余容量，并标出推荐集群（按平台优先级、在线状态与空间容量，默认 small 规格）。
+- `environment create` 省略 `--cluster` 时由服务端按优先级、在线状态与空间容量自动选址并预留容量；显式指定集群时须为可选集群之一。个人默认环境首次申请时由服务端自动选择集群；候选不表示已预留。
 - 普通环境 `create` 只登记目标集群；`provision` 申请占用环境名额，返回“开通中”表示已受理。
-- 仅失败状态可使用 `soulink env retry` 在原集群重试。
-- `env delete` 为异步删除，默认只返回“待删除/删除中”；`--wait` 轮询至“已删除”或“删除失败”（默认最长 5 分钟）。非生产环境需交互确认或 `--yes`；`prod` / `production` 必须使用 `--confirm <环境名>`。个人默认环境与受保护环境会被服务端拒绝。
+- 仅失败状态可使用 `soulink environment retry` 在原集群重试。
+- `environment delete` 为异步删除，默认只返回“待删除/删除中”；`--wait` 轮询至“已删除”或“删除失败”（默认最长 5 分钟）。非生产环境需交互确认或 `--yes`；`prod` / `production` 必须使用 `--confirm <环境名>`。个人默认环境与受保护环境会被服务端拒绝。
 - `project delete` 仅在项目内无未删除环境时允许，不会级联删除环境；非交互需 `--yes`。
+
+### 环境入口（Ingress）
+
+```bash
+soulink environment ingress list proj1/test --workspace wk1 [--json]
+soulink environment ingress create proj1/test web --service web --port 80 [--dry-run] [--json]
+soulink environment ingress create proj1/test docs --platform --service web --port 80 [--dry-run] [--json]
+soulink environment ingress update proj1/test web --service api --port 8080 [--json]
+soulink environment ingress remove proj1/test web --yes [--json]
+```
+
+- 默认申请**租户域名** `<前缀>-<空间>.<zone>`，提交后由集群异步生效；加 `--platform` 申请**平台短域名** `<前缀>.<zone>`（全局唯一，需平台管理员审批，批准后才会下发集群，期间状态为 `待平台审批`，驳回后为 `已驳回`）。
+- `create` 会先读取环境入口配置与集群 `zone`，在提交前打印完整主机名预览；`--dry-run` 只打印预览、可用性与目标而不提交。
+- 列表显示类型（租户域名 / 平台短域名）、访问地址、目标 Service 端口、状态与原因；前缀不可复用（含已撤销记录）。
 
 ### 账号、空间与令牌
 
@@ -228,22 +244,22 @@ soulink token tunnel revoke <令牌ID> --yes [--json]
 ```bash
 soulink workspace egress show [--json]
 soulink workspace egress grant list [--json]
-soulink workspace egress grant create --domains api.example.com [--env proj1/dev ...] [--note "..."] [--json]
-soulink workspace egress grant create --domains '*.example.com' [--env proj1/dev] [--json]
-soulink workspace egress grant create --all [--env proj1/dev ...] [--note "..."] [--json]
+soulink workspace egress grant create --domains api.example.com [--environment proj1/dev ...] [--note "..."] [--json]
+soulink workspace egress grant create --domains '*.example.com' [--environment proj1/dev] [--json]
+soulink workspace egress grant create --all [--environment proj1/dev ...] [--note "..."] [--json]
 soulink workspace egress grant revoke <许可ID> --yes [--json]
 ```
 
 - 租户环境默认阻断外部出站；应用 Pod 需设置 `HTTP_PROXY`/`HTTPS_PROXY=http://cloud-egress.soulink-cloud-agent.svc.cluster.local:3128` 与排除集群内部域名的 `NO_PROXY`，流量才会经平台出口代理访问外部。
-- 许可按空间归属，`--env 项目/环境` 可重复限定作用环境（不指定则整个空间）；平台公开服务目录对所有租户生效，无需申请。
+- 许可按空间归属，`--environment 项目/环境` 可重复限定作用环境（不指定则整个空间；旧参数 `--env` 仍兼容但已弃用）；平台公开服务目录对所有租户生效，无需申请。
 - 普通域名在平台自动生效模式下提交即生效；泛域名（`*.example.com`，仅单级）与人工审批模式需平台管理员审核。代理仅支持 HTTP/HTTPS 的 80/443 端口，拒绝内网与非公网目标。
-- `--all` 申请全域名许可（不限域名，不能与 `--domains` 同时使用）：仍经由出口代理、仅 80/443、保留 SSRF 防护与审计，但访问任意合法公网域名不再受白名单限制；即使平台为自动生效模式也必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可，可用 `--env` 限定作用环境。
+- `--all` 申请全域名许可（不限域名，不能与 `--domains` 同时使用）：仍经由出口代理、仅 80/443、保留 SSRF 防护与审计，但访问任意合法公网域名不再受白名单限制；即使平台为自动生效模式也必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可，可用 `--environment` 限定作用环境。
 
 ### kubeconfig
 
 ```bash
-soulink env kubeconfig personal/default > soulink-personal.yaml
-soulink env kubeconfig proj1/test --workspace wk1 > soulink-wk1.yaml
+soulink environment kubeconfig personal/default > soulink-personal.yaml
+soulink environment kubeconfig proj1/test --workspace wk1 > soulink-wk1.yaml
 ```
 
 命令只向标准输出写原生 kubeconfig，不修改本机默认配置；其中内嵌 Cloud 地址、空间/项目/环境名称，kubectl 通过 `soulink auth kube-token` 获取短期凭据。推荐先执行 `soulink auth login`，此后 kubectl 无需额外提供令牌；也可用 `--cloud-token`/`SOULINK_CLOUD_TOKEN` 或配置文件 `cloud_token`（kubectl 进程可读 `~/.soulink/config.yaml`，无需额外环境变量）。Cloud 按名称定位环境，旧版基于 UUID 的 kubeconfig 请重新生成。
