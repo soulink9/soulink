@@ -79,7 +79,7 @@ func newRootCmd() *cobra.Command {
 	// 新命令使用独立的 flag 变量，保留 soulink <target> 和 soulink http。
 	tunnel := &cobra.Command{Use: "tunnel", Short: "Manage tunnels"}
 	tunnelHTTP, _ := newHTTPCmd(tunnel)
-	tunnel.AddCommand(tunnelHTTP)
+	tunnel.AddCommand(tunnelHTTP, newTunnelDomainCmd())
 	root.AddCommand(tunnel)
 	addCloudCommands(root, authCmd, defaultCloudBase)
 	return root

@@ -117,6 +117,21 @@ soulink http 3000 --rewrite-host          # 本地服务校验 Host/Origin 白�
 - 断线自动重连（指数退避）；随机域名在保留窗口内会被自动认领回来，固定域名重连后可拿回。
 - `--subdomain` 与局域网目标需要登录账号；guest 仅允许回环目标。
 
+## 固定子域名与临时子域名
+
+```bash
+soulink tunnel domain list [--json]                  # 固定子域名状态、配额、可用临时后缀与在线临时子域名
+soulink tunnel domain lock jason [--json]            # 锁定固定子域名（持久保留，占用固定子域名配额）
+soulink tunnel domain release jason --yes [--json]   # 释放固定子域名（在线隧道及相关临时域名断开）
+soulink tunnel http 3000 --subdomain jason           # 使用固定子域名 → https://jason.tunnel.soulink.cam
+soulink tunnel http 3000 --subdomain demo-jason      # 使用临时子域名 → https://demo-jason.tunnel.soulink.cam
+```
+
+- **固定子域名**：执行 `lock` 或首次用 `--subdomain <名称>` 启动时自动锁定，长期归本人所有，非交互释放需 `--yes`。配额取决于当前等级，`domain list` 会显示 `已用/上限`；平台保留名与已被他人锁定的名称不可用。
+- **临时子域名**：格式为 `<前缀>-<后缀>`，后缀必须与**本人已锁定的固定子域名**一致（例如已锁定 `jason`，可用 `demo-jason`）。临时子域名无需预先锁定、不占用固定子域名配额，隧道断开即释放；若以他人锁定的名称作后缀会被拒绝。
+- 释放固定子域名后，使用该名称及其作为后缀的在线临时子域名会一并断开。
+- 固定子域名与临时子域名均需登录账号；guest 只能使用随机子域名。
+
 ## 参数与凭据优先级
 
 Tunnel 与 Cloud 使用对称的命令行参数、环境变量和配置文件键（见下表）。
