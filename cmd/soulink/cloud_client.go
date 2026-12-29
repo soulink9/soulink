@@ -103,6 +103,7 @@ var cloudErrorHints = map[string]string{
 	"domain_reserved":              "该前缀为平台保留词，请更换前缀",
 	"domain_conflict":              "该前缀已被占用或已退役（租户域名按空间不可复用，平台短域名全局唯一）",
 	"domain_limit":                 "该环境的入口域名数量已达上限",
+	"domain_blocked":               "入口域名已被平台封禁，请联系平台管理员",
 	"cluster_ingress_unavailable":  "集群入口未配置或边缘未就绪，暂不可管理域名",
 	"environment_not_ready":        "环境尚未就绪，暂不可管理域名",
 	"environment_not_managed":      "该环境未由 Cloud 托管制备，不能管理域名",

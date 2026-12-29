@@ -22,6 +22,8 @@ var domainStateLabels = map[string]string{
 	"rejected":         "已驳回",
 	"revoking":         "撤销中",
 	"revoked":          "已撤销",
+	"blocking":         "封禁中",
+	"blocked":          "已封禁",
 }
 
 var domainReasonLabels = map[string]string{
@@ -66,8 +68,10 @@ type cloudDomain struct {
 	Revision   int        `json:"revision"`
 	CreatedAt  *time.Time `json:"created_at"`
 	UpdatedAt  *time.Time `json:"updated_at"`
-	ObservedAt *time.Time `json:"observed_at"`
-	RevokedAt  *time.Time `json:"revoked_at"`
+	ObservedAt    *time.Time `json:"observed_at"`
+	RevokedAt     *time.Time `json:"revoked_at"`
+	BlockedReason string     `json:"blocked_reason"`
+	BlockedAt     *time.Time `json:"blocked_at"`
 }
 
 type cloudDomainList struct {
@@ -212,7 +216,11 @@ func addDomainCommands(env *cobra.Command, defaultBase string) {
 			fmt.Fprintln(w, "前缀\t类型\t访问地址\t目标\t状态\t原因\t版本\t最近观测")
 			for _, d := range out.Items {
 				reason := "-"
-				if d.Reason != "" {
+				if d.State == "blocking" || d.State == "blocked" {
+					if d.BlockedReason != "" {
+						reason = d.BlockedReason
+					}
+				} else if d.Reason != "" {
 					reason = domainReasonLabel(d.Reason)
 				}
 				kind := d.Kind

@@ -36,7 +36,9 @@ func TestEnvDomainCommands(t *testing.T) {
 				`{"prefix":"app","hostname":"app-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"active","reason":"","revision":1,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:01:00Z","observed_at":"2026-12-26T01:01:00Z","revoked_at":null},`+
 				`{"prefix":"old","hostname":"old-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"failed","reason":"service_not_found","revision":2,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:02:00Z","observed_at":"2026-12-26T01:02:00Z","revoked_at":null},`+
 				`{"prefix":"gone","hostname":"gone-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"revoked","reason":"","revision":3,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:03:00Z","observed_at":null,"revoked_at":"2026-12-26T01:03:00Z"},`+
-				`{"kind":"platform","prefix":"docs","hostname":"docs.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"pending_approval","reason":"","revision":1,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:01:00Z","observed_at":null,"revoked_at":null}`+
+				`{"kind":"platform","prefix":"docs","hostname":"docs.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"pending_approval","reason":"","revision":1,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:01:00Z","observed_at":null,"revoked_at":null},`+
+				`{"prefix":"hold","hostname":"hold-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"blocked","reason":"","revision":2,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:02:00Z","observed_at":"2026-12-26T01:02:00Z","revoked_at":null,"blocked_reason":"违规内容","blocked_at":"2026-12-26T01:02:00Z"},`+
+				`{"prefix":"hold2","hostname":"hold2-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":"web","port":"80","state":"blocking","reason":"","revision":2,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:02:00Z","observed_at":null,"revoked_at":null,"blocked_reason":"等待清理","blocked_at":"2026-12-26T01:02:00Z"}`+
 				`],"zone":"cloud.soulink.cam","available":true,"environment_limit":5,"can_manage":true}`)
 		case r.Method == http.MethodPost && r.URL.Path == base:
 			if lastBody["prefix"] == "www" {
@@ -52,6 +54,11 @@ func TestEnvDomainCommands(t *testing.T) {
 			fmt.Fprintf(w, `{"prefix":%q,"hostname":%q,"zone":"cloud.soulink.cam","service":%q,"port":%q,"state":"pending","reason":"","revision":1,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:00:00Z","observed_at":null,"revoked_at":null}`,
 				lastBody["prefix"], lastBody["prefix"]+"-alice.cloud.soulink.cam", lastBody["service"], lastBody["port"])
 		case r.Method == http.MethodPatch && r.URL.Path == base+"/app":
+			if lastBody["service"] == "deny" {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"code":"domain_blocked","message":"Conflict","request_id":"r1"}`)
+				return
+			}
 			fmt.Fprintf(w, `{"prefix":"app","hostname":"app-alice.cloud.soulink.cam","zone":"cloud.soulink.cam","service":%q,"port":%q,"state":"pending","reason":"","revision":2,"created_at":"2026-12-26T01:00:00Z","updated_at":"2026-12-26T01:04:00Z","observed_at":null,"revoked_at":null}`,
 				lastBody["service"], lastBody["port"])
 		case r.Method == http.MethodDelete && r.URL.Path == base+"/app":
@@ -70,7 +77,7 @@ func TestEnvDomainCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"入口区域：cloud.soulink.cam", "上限：5", "已用：3", "https://app-alice.cloud.soulink.cam", "已生效", "生效失败", "目标 Service 不存在", "已撤销", "web:80", "平台短域名", "待平台审批", "租户域名：<前缀>-alice.cloud.soulink.cam"} {
+	for _, want := range []string{"入口区域：cloud.soulink.cam", "上限：5", "已用：5", "https://app-alice.cloud.soulink.cam", "已生效", "生效失败", "目标 Service 不存在", "已撤销", "web:80", "平台短域名", "待平台审批", "租户域名：<前缀>-alice.cloud.soulink.cam", "已封禁", "封禁中", "违规内容", "等待清理"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("list missing %q:\n%s", want, out)
 		}
@@ -137,6 +144,10 @@ func TestEnvDomainCommands(t *testing.T) {
 	}
 	if lastBody["service"] != "api" || lastBody["port"] != "8080" {
 		t.Fatalf("update body %+v", lastBody)
+	}
+	_, err = runCloud(t, srv.URL, "environment", "ingress", "update", "app/dev", "app", "--service", "deny", "--port", "80")
+	if err == nil || !strings.Contains(err.Error(), "封禁") || exitCodeOf(err) != exitConflict {
+		t.Fatalf("blocked update err=%v code=%d", err, exitCodeOf(err))
 	}
 
 	_, err = runCloud(t, srv.URL, "environment", "ingress", "remove", "app/dev", "app")
