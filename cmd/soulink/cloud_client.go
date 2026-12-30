@@ -112,28 +112,139 @@ var cloudErrorHints = map[string]string{
 	"egress_grant_limit":           "该空间的出口许可数量已达上限（最多 20 条未撤销许可）",
 	"egress_scope_invalid":         "许可的环境作用范围不合法：格式为 项目/环境，且环境须存在（最多 50 个）",
 	"egress_grant_state":           "出口许可当前状态不允许该操作",
+	"quota_below_usage":            "目标配额低于环境当前已用量，请先缩减工作负载或删除多余 PVC 后再调整",
+	"quota_usage_unavailable":      "无法读取环境当前配额用量，暂不能调整配额，请稍后重试",
+	"environment_immutable":        "外部维护（已有 Namespace）环境不支持该操作",
+	"environment_busy":             "环境正在开通或同步中，暂不能执行该操作",
+	"external_environment":         "外部维护的环境不提供资源视图",
+	"log_not_available":            "该容器没有上一次终止的日志",
+	"too_many_streams":             "日志流连接数已达上限，请关闭其他日志窗口",
+	"stream_rate_limited":          "日志输出速率超过限制",
+	"slow_consumer":                "日志流读取过慢，已断开",
+	"stream_expired":               "日志流已达到最长持续时间，请重新连接",
+	"upstream_forbidden":           "集群未授予当前角色该资源的操作权限",
+	"upstream_timeout":             "集群接口响应超时，请稍后重试",
+	"upstream_error":               "集群接口返回异常，请稍后重试",
+	"service_unavailable":          "Cloud 服务暂时不可用，请稍后重试",
 }
 
 type cloudError struct {
-	Status    int    `json:"-"`
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id"`
+	Status    int             `json:"-"`
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Details   json.RawMessage `json:"details,omitempty"`
+	RequestID string          `json:"request_id"`
+
+	// hintSuffix 由具体命令补充的上下文文案，追加在通用提示之后，不改变全局映射。
+	hintSuffix string
+}
+
+func (e *cloudError) hint() string {
+	switch e.Code {
+	case "quota_below_usage":
+		return quotaBelowUsageHint(e.Details)
+	case "quota_usage_unavailable":
+		if reason := quotaUsageUnavailableReason(e.Details); reason != "" {
+			return "无法读取环境当前配额用量（原因：" + reason + "），暂不能调整，请稍后重试"
+		}
+	case "invalid_request":
+		if strings.Contains(e.Message, "多个容器") {
+			return "请求参数不合法：该 Pod 包含多个容器，请用 -c 指定容器"
+		}
+	}
+	if hint := cloudErrorHints[e.Code]; hint != "" {
+		return hint
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	return fmt.Sprintf("Cloud 请求失败（HTTP %d）", e.Status)
+}
+
+// quotaBelowUsageHint 按 details.dimensions 渲染逐维用量提示，字段与 Cloud 前端一致。
+func quotaBelowUsageHint(raw json.RawMessage) string {
+	fallback := "目标配额低于环境当前已用量，请先缩减工作负载或删除多余 PVC 后再调整"
+	if len(raw) == 0 {
+		return fallback
+	}
+	var payload struct {
+		Dimensions map[string]struct {
+			Used   int64 `json:"used"`
+			Target int64 `json:"target"`
+		} `json:"dimensions"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Dimensions) == 0 {
+		return fallback
+	}
+	dims := []struct {
+		key   string
+		label string
+		unit  func(int64) string
+	}{
+		{"cpu_millicores", "CPU", formatCPU},
+		{"memory_bytes", "内存", formatBytes},
+		{"ephemeral_storage_bytes", "临时盘", formatBytes},
+		{"storage_bytes", "持久存储", formatBytes},
+	}
+	parts := make([]string, 0, len(dims))
+	for _, d := range dims {
+		v, ok := payload.Dimensions[d.key]
+		if !ok {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s（当前 %s > 目标 %s）", d.label, d.unit(v.Used), d.unit(v.Target)))
+	}
+	if len(parts) == 0 {
+		return fallback
+	}
+	return "目标配额低于环境当前已用量：" + strings.Join(parts, "；") + "。请先缩减工作负载或删除多余 PVC 后再调整。"
+}
+
+func quotaUsageUnavailableReason(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Reason)
 }
 
 func (e *cloudError) Error() string {
-	hint := cloudErrorHints[e.Code]
-	if hint == "" {
-		if e.Message != "" {
-			hint = e.Message
-		} else {
-			hint = fmt.Sprintf("Cloud 请求失败（HTTP %d）", e.Status)
-		}
+	hint := e.hint()
+	if e.hintSuffix != "" {
+		hint += "（" + e.hintSuffix + "）"
 	}
 	if e.Code != "" && e.Code != "http_error" {
 		return fmt.Sprintf("%s（%s，HTTP %d）", hint, e.Code, e.Status)
 	}
 	return fmt.Sprintf("%s（HTTP %d）", hint, e.Status)
+}
+
+// withErrorSuffix 为指定错误码补充命令上下文文案；非该错误码时原样返回。
+func withErrorSuffix(err error, code, suffix string) error {
+	var ce *cloudError
+	if errors.As(err, &ce) && ce.Code == code {
+		clone := *ce
+		clone.hintSuffix = suffix
+		return &clone
+	}
+	return err
+}
+
+// parseCloudError 从非 2xx 响应体解析 Cloud 错误对象，普通请求与流式请求共用。
+func parseCloudError(status int, body []byte) *cloudError {
+	ce := &cloudError{Status: status, Code: "http_error"}
+	if len(bytes.TrimSpace(body)) > 0 {
+		_ = json.Unmarshal(body, ce)
+		if ce.Code == "" {
+			ce.Code = "http_error"
+		}
+	}
+	return ce
 }
 
 func (e *cloudError) ExitCode() int {
@@ -378,14 +489,7 @@ func (c *cloudClient) doWithHeaders(ctx context.Context, method, path string, qu
 			retried = true
 			continue
 		}
-		ce := cloudError{Status: res.StatusCode, Code: "http_error"}
-		if len(bytes.TrimSpace(body)) > 0 {
-			_ = json.Unmarshal(body, &ce)
-			if ce.Code == "" {
-				ce.Code = "http_error"
-			}
-		}
-		return nil, &ce
+		return nil, parseCloudError(res.StatusCode, body)
 	}
 }
 
@@ -434,7 +538,8 @@ func writeJSONValue(cmd *cobra.Command, v any) error {
 	return enc.Encode(v)
 }
 
-func stdinIsTerminal(r io.Reader) bool {
+// stdinIsTerminal 判断输入是否为交互终端；测试可替换以覆盖确认交互。
+var stdinIsTerminal = func(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok || f.Name() == os.DevNull {
 		return false
@@ -458,21 +563,7 @@ func confirmAction(cmd *cobra.Command, yes bool, prompt string) error {
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	if answer != "y" && answer != "yes" {
-		return errors.New("已取消")
+		return usagef("已取消")
 	}
 	return nil
-}
-
-func formatCloudTime(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return t.Local().Format("2006-01-02 15:04:05")
-}
-
-func formatCloudTimePtr(t *time.Time) string {
-	if t == nil {
-		return "-"
-	}
-	return formatCloudTime(*t)
 }

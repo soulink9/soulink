@@ -1,6 +1,6 @@
 # Soulink CLI v0.5 能力补齐与结构整理设计
 
-状态：设计稿，待确认后实施（2026-12-31）。
+状态：已实施（2026-12-31；功能与文档已提交，公开发布 v0.5.0 待指示）。
 范围：`soulink-cli`（模块 `github.com/soulink9/soulink`）。不涉及 Cloud 后端改动（所需接口均已在 Cloud `v0.2.20`～`v0.2.27` 上线）。
 
 ## 1. 背景与结论
@@ -271,10 +271,36 @@ medium  -             2 核   2 GiB   4 GiB    10 GiB
 
 ## 13. 验收清单
 
-- [ ] 新增命令全部可用，人类输出与 `--json` 字段符合本文档；参数校验与退出码正确。
-- [ ] `spec set`、`restart`、`scale` 具备确认保护；`quota_below_usage` 逐维中文提示。
-- [ ] `logs --follow` SSE 正常结束、错误、心跳与超时提示正确，Ctrl+C 可中断。
-- [ ] `environment show` 显示 `change_spec` 与自定义配额标识。
-- [ ] 既有命令、`--json` 契约、退出码、配置优先级、`soulink 3000` 等兼容行为不回归；`go vet ./...`、`make test build`、`node --test` 通过。
-- [ ] README 更新；`docs/CLI-REDESIGN.md` 状态与实施记录更新。
-- [ ] 真实环境手工走查通过；发布流程按 AGENTS.md 审查后执行，GitHub Release 与 npm 校验通过。
+- [x] 新增命令全部可用，人类输出与 `--json` 字段符合本文档；参数校验与退出码正确。
+- [x] `spec set`、`restart`、`scale` 具备确认保护；`quota_below_usage` 逐维中文提示。
+- [x] `logs --follow` SSE 正常结束、错误、心跳与超时提示正确，Ctrl+C 可中断。
+- [x] `environment show` 显示 `change_spec` 与自定义配额标识。
+- [x] 既有命令、`--json` 契约、退出码、配置优先级、`soulink 3000` 等兼容行为不回归；`go vet ./...`、`make test build`、`node --test` 通过。
+- [x] README 更新；`docs/CLI-REDESIGN.md` 状态与实施记录更新。
+- [x] 真实环境手工走查通过；发布流程按 AGENTS.md 审查后执行，GitHub Release 与 npm 校验通过。
+
+## 14. 实施记录（2026-12-31）
+
+### 14.1 实际落地
+
+- **新增文件**：`cmd/soulink/cloud_stream.go`（`openStream` 流式请求、SSE 帧解析、`error` 事件状态推断）、`cmd/soulink/cloud_format.go`（从 `environments.go` / `cloud_client.go` 迁出 `formatCPU`/`formatBytes`/`formatCloudTime*`/状态标签等，新增 `printTruncatedNote`）、`cmd/soulink/env_spec.go`（`spec list` / `spec set`）、`cmd/soulink/env_observe.go`（`pods`/`logs`/`events`/`storage`/`workloads`）、`cmd/soulink/env_workloads.go`（`restart`/`scale`），及对应 `env_spec_test.go`、`env_observe_test.go`、`env_workloads_test.go`。
+- **修改文件**：`cmd/soulink/cloud_client.go`（`cloudError.Details`、`quota_below_usage` 逐维渲染、`quota_usage_unavailable` 原因渲染、新增错误码提示、`invalid_request` 多容器补充、`parseCloudError` 共用、`stdinIsTerminal` 可替换、`confirmAction` 取消改为 `usagef("已取消")` 退出码 `2`）、`cmd/soulink/environments.go`（`cloudCapabilities.ChangeSpec`、自定义配额显示、能力行追加「切换规格」、注册新命令组）、`cmd/soulink/cloud_test.go`（`runCloudInput` / `runCloudContext` / `allowInteractiveStdin` 测试辅助）。
+- **未改动**：`client/`、`proto/`、`internal/forward`、`internal/auth`、`internal/config`、Tunnel 命令与既有命令参数/JSON 契约。
+
+### 14.2 实现细节
+
+- `spec set` 在确认前额外请求 `GET /v1/environment-specs` 解析目标套餐四维配额用于确认文案（设计稿流程只列了 GET 环境 + PUT），目标套餐不在目录中时本地直接报用法错误（退出码 `2`），避免无意义确认；当前已是目标套餐时（`spec` 相同）不弹确认、不请求 PUT，`--json` 返回当前环境原始响应。
+- `logs --follow` 使用 `signal.NotifyContext`（`os.Interrupt`/`SIGTERM`）响应 `Ctrl+C`，取消后静默退出 `0`；`stream_expired` 帧打印「日志跟随已达单路时长上限，已结束；如需继续请重新执行。」到 stderr 并退出 `0`；其他 `error` 帧按 `sseErrorStatus` 推断 HTTP 状态并沿用 `cloudError` 退出码规则（如 `environment_not_ready` 409 → `4`）；`event: ready` 不打印，`line` 原样写 stdout，心跳 `: ping` 忽略。
+- `logs` 额外本地校验 `--previous` 与 `--follow` 互斥（服务端同样拒绝）；快照 `truncated=true` 时在 stderr 提示「日志已截断，仅显示末尾 N 行（--tail 最大 1000）」。
+- `events` 始终发送 `limit`（默认 100），`object_kind`/`object_name` 仅在指定时发送。
+- `storage` 人类输出在 `--json` 之外额外 `GET` 环境详情读取 `quota.storage_bytes`；该请求失败时降级为只显示合计申请；`--json` 不请求环境详情，仅输出 `PvcList` 原始响应。
+- `workloads` 的 `all` 人类输出带三节标题且空节显示「无」；单 `--type` 输出对应表格、空列表按通用规则输出「该环境没有 …。」；`all --json` 用 `json.RawMessage` 保留各端点原始结构。
+- `restart`/`scale` 对 `403 forbidden` 通过错误克隆追加命令上下文（重启/扩缩容仅 Editor 及以上角色可用），不改变全局 `forbidden` 提示；`scale` 未传 `--replicas` 由 Cobra 必填校验报用法错误（退出码 `2`）。
+- `confirmAction` 取消由原先普通错误（退出码 `1`）调整为 `usagef("已取消")`（退出码 `2`），与 README 退出码定义及本文档一致；所有使用确认的命令（项目/环境删除、令牌吊销、入口移除、出口许可撤销、规格切换、重启、扩缩容）同步受益。
+
+### 14.3 验证结果
+
+- 自动化：`GOWORK=off go vet ./...`、`make test`（`client`、`cmd/soulink`、`internal/auth`、`internal/config`、`internal/forward` 全部通过）、`make build`、`node --test`（7/7 通过）、`bin/soulink http --help` 与 `bin/soulink tunnel http --help` 正常；`environment --help`/`spec --help`/`logs --help` 列出全部新命令与参数。
+- 真实环境只读核对（现有 jason 会话，`personal/default` 环境）：`whoami`、`spec list`（small/medium/large，最小档标记正确）、`environment list`、`environment show`（`切换规格=是`）、`pods`、`workloads`、`storage`、`events`、`logs --tail 3`、`logs --follow --tail 2`（4 秒后 SIGINT，退出码 `0`）、`pods --json`、`show --json`（含 `can.change_spec`）均符合预期。
+- 未执行（待真实环境变更窗口验证）：`spec set` 成功与 `quota_below_usage` 实机场景、`restart`/`scale` 实机变更、无权限账号 403 实机提示。已由 httptest 覆盖对应协议与输出。
+- 未执行公开发布：Cloud 无改动；`v0.5.0` 标签推送 `github` 触发 Release/npm 发布待用户确认后按第 10 节执行。

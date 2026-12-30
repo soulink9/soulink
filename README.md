@@ -203,7 +203,7 @@ soulink environment list [--json]
 soulink environment show proj1/test --workspace wk1 [--json]
 soulink project list --workspace wk1 [--json]
 soulink project create proj1 --workspace wk1 [--json]
-soulink environment create proj1/test --workspace wk1 [--cluster local] [--json]
+soulink environment create proj1/test --workspace wk1 [--cluster local] [--spec medium] [--json]
 soulink environment provision proj1/test --workspace wk1 [--json]
 soulink environment retry proj1/test --workspace wk1 [--json]
 soulink environment delete proj1/test --workspace wk1 --yes [--wait] [--json]
@@ -217,6 +217,48 @@ soulink project delete empty --workspace wk1 --yes
 - 仅失败状态可使用 `soulink environment retry` 在原集群重试。
 - `environment delete` 为异步删除，默认只返回“待删除/删除中”；`--wait` 轮询至“已删除”或“删除失败”（默认最长 5 分钟）。非生产环境需交互确认或 `--yes`；`prod` / `production` 必须使用 `--confirm <环境名>`。个人默认环境与受保护环境会被服务端拒绝。
 - `project delete` 仅在项目内无未删除环境时允许，不会级联删除环境；非交互需 `--yes`。
+- `environment show` 展示 `can` 能力（含 `change_spec` 是否可切换规格套餐）；`spec` 为空但配额存在时显示「自定义配额」（仅平台管理员可设置）。
+
+### 规格套餐与配额
+
+```bash
+soulink environment spec list [--json]
+soulink environment spec set proj1/test medium --workspace wk1 [--yes] [--json]
+```
+
+- `spec list` 列出平台可用的环境规格套餐（名称、是否最小档/缺省、CPU、内存、临时盘、持久存储总量），无需 `--workspace`。
+- `spec set` 将环境切换为指定套餐（按套餐重置四维配额），受空间在集群的剩余容量许可约束；交互终端需输入 `y` 确认，非交互必须加 `--yes`，取消退出码为 `2`。当前已是目标套餐时不提交修改。
+- 目标套餐任一维低于环境当前 Namespace 已用量时服务端返回 409 `quota_below_usage`，CLI 按 `details.dimensions` 逐维提示当前用量与目标值；无法读取当前用量返回 503 `quota_usage_unavailable`；外部维护（已有 Namespace）环境返回 409 `environment_immutable`。
+- 切换成功后环境进入 `provisioning`，由 Agent 同步更新 Namespace 的 ResourceQuota 与 LimitRange；已有环境配额不会随套餐定义变更而自动变化。
+
+### 环境观测（只读）
+
+```bash
+soulink environment pods proj1/test --workspace wk1 [--json]
+soulink environment logs proj1/test web-1 --workspace wk1 [-c app] [--previous] [--tail 200] [--follow] [--json]
+soulink environment events proj1/test --workspace wk1 [--kind Pod|Deployment|StatefulSet|Service] [--name web-1] [--limit 100] [--json]
+soulink environment storage proj1/test --workspace wk1 [--json]
+soulink environment workloads proj1/test --workspace wk1 [--type all|deployments|statefulsets|services] [--json]
+```
+
+- `pods` 显示阶段、就绪容器数/总数、重启次数、容器状态（`名称:状态` 及原因）与创建时间。
+- `logs` 默认返回末尾快照（`--tail` 1–1000，默认 200）；`--follow` 使用 SSE 实时跟随，单次连接最长 15 分钟，到期提示后正常退出，不自动重连，`Ctrl+C` 可随时中断。`--follow` 与 `--json` 互斥；多容器 Pod 需用 `-c/--container` 指定容器；`--previous` 读取上一次终止日志。
+- `events` 按最近发生时间倒序，`--kind` 仅接受 `Pod`、`Deployment`、`StatefulSet`、`Service`。
+- `storage` 列出 PVC 并显示申请合计与环境持久存储配额（超出时提醒）；`--json` 仅输出服务端 `PvcList` 原始响应。
+- `workloads` 默认聚合 Deployment、StatefulSet、Service 三节；`--json` 在 `--type all` 时返回组合对象 `{"deployments":…,"statefulsets":…,"services":…}`，指定 `--type` 时返回对应端点的原始响应。
+- 列表结果被服务端截断（`truncated=true`）时人类输出会追加脚注提示，可用 `--json` 查看完整字段。
+
+### 工作负载变更
+
+```bash
+soulink environment restart proj1/test deployment/web --workspace wk1 [--yes] [--json]
+soulink environment restart proj1/test statefulset/db --workspace wk1 [--yes] [--json]
+soulink environment scale proj1/test deployment/web --replicas 3 --workspace wk1 [--yes] [--json]
+```
+
+- 目标格式为 `deployment/<名称>` 或 `statefulset/<名称>`；`--replicas` 必填且为 0–100 的整数（0 可缩容至零，`--replicas` 恢复）。
+- 交互终端需输入 `y` 确认，非交互必须加 `--yes`；需要 Editor 及以上角色，权限不足时提示会补充角色要求。
+- 服务端返回 204 无响应体；`--json` 输出可解析的结果对象（`ok`、`action`、`kind`、`name`、`target`，`scale` 含 `replicas`）。
 
 ### 环境入口（Ingress）
 
@@ -282,4 +324,4 @@ soulink environment kubeconfig proj1/test --workspace wk1 > soulink-wk1.yaml
 
 ### 输出与退出码
 
-默认输出人类可读表格或键值；加 `--json` 时 stdout 仅输出 JSON（单对象为原始响应，列表/分页命令为 `{"items":[...]}`）。错误统一输出中文提示。退出码：`0` 成功、`1` 请求或服务失败、`2` 用法/确认错误、`3` 未认证或无权限、`4` 不存在或冲突。
+默认输出人类可读表格或键值；加 `--json` 时 stdout 仅输出 JSON（单对象/单端点列表为服务端原始响应，分页命令为 `{"items":[...]}`；`environment workloads --type all --json` 为组合对象 `{"deployments":…,"statefulsets":…,"services":…}`）。错误统一输出中文提示，并保留错误码与 HTTP 状态。退出码：`0` 成功、`1` 请求或服务失败、`2` 用法/确认错误（含取消确认）、`3` 未认证或无权限、`4` 不存在或冲突。

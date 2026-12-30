@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +40,42 @@ func runCloud(t *testing.T, defaultBase string, args ...string) (string, error) 
 	root.SetArgs(args)
 	err := root.Execute()
 	return out.String(), err
+}
+
+// runCloudInput 与 runCloud 相同，但可指定标准输入内容（用于确认交互测试）。
+func runCloudInput(t *testing.T, defaultBase, input string, args ...string) (string, error) {
+	t.Helper()
+	root := &cobra.Command{Use: "soulink", SilenceErrors: true, SilenceUsage: true}
+	addCloudCommands(root, nil, defaultBase)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetIn(strings.NewReader(input))
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), err
+}
+
+// runCloudContext 使用可取消的 context 执行命令（用于日志跟随中断测试）。
+func runCloudContext(t *testing.T, ctx context.Context, defaultBase string, args ...string) (string, error) {
+	t.Helper()
+	root := &cobra.Command{Use: "soulink", SilenceErrors: true, SilenceUsage: true}
+	addCloudCommands(root, nil, defaultBase)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetIn(strings.NewReader(""))
+	root.SetArgs(args)
+	err := root.ExecuteContext(ctx)
+	return out.String(), err
+}
+
+// allowInteractiveStdin 让 confirmAction 在测试中按交互终端处理，读取指定输入。
+func allowInteractiveStdin(t *testing.T) {
+	t.Helper()
+	old := stdinIsTerminal
+	stdinIsTerminal = func(io.Reader) bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = old })
 }
 
 func TestCloudKubeSessionAndKubeconfig(t *testing.T) {

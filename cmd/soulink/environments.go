@@ -36,6 +36,7 @@ type cloudCapabilities struct {
 	AdminNamespace  bool `json:"admin_namespace"`
 	Retry           bool `json:"retry"`
 	Delete          bool `json:"delete"`
+	ChangeSpec      bool `json:"change_spec"`
 }
 
 type cloudDiagnostics struct {
@@ -180,71 +181,6 @@ func resolveWorkspace(cmd *cobra.Command, client *cloudClient) (cloudSpace, erro
 	}
 }
 
-var envStatusLabels = map[string]string{
-	"planned":          "待开通",
-	"provisioning":     "开通中",
-	"ready":            "就绪",
-	"failed":           "失败",
-	"deletion_pending": "待删除",
-	"deleting":         "删除中",
-	"deleted":          "已删除",
-	"delete_failed":    "删除失败",
-	"unknown":          "未知",
-}
-
-var clusterStateLabels = map[string]string{
-	"disabled":     "已禁用",
-	"paused":       "已暂停",
-	"waiting":      "等待中",
-	"offline":      "离线",
-	"incompatible": "不兼容",
-	"online":       "在线",
-}
-
-func envStatusLabel(code string) string {
-	if label, ok := envStatusLabels[code]; ok {
-		return label
-	}
-	if code == "" {
-		return "-"
-	}
-	return code
-}
-
-func envEffectiveStatus(e cloudEnv) string {
-	if e.ObservedStatus != "" {
-		return e.ObservedStatus
-	}
-	return e.Status
-}
-
-func yesNo(v bool) string {
-	if v {
-		return "是"
-	}
-	return "否"
-}
-
-func formatCPU(millicores int64) string {
-	if millicores%1000 == 0 {
-		return fmt.Sprintf("%d 核", millicores/1000)
-	}
-	return fmt.Sprintf("%d 毫核", millicores)
-}
-
-func formatBytes(n int64) string {
-	const gib = int64(1 << 30)
-	const mib = int64(1 << 20)
-	switch {
-	case n >= gib && n%gib == 0:
-		return fmt.Sprintf("%d GiB", n/gib)
-	case n >= mib && n%mib == 0:
-		return fmt.Sprintf("%d MiB", n/mib)
-	default:
-		return fmt.Sprintf("%d 字节", n)
-	}
-}
-
 func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "项目/环境\t集群\tNamespace\t入口区域\t状态")
@@ -325,6 +261,8 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 	}
 	if e.Spec != "" {
 		line("规格", e.Spec)
+	} else if e.Quota != nil {
+		line("规格", "自定义配额")
 	}
 	if e.Quota != nil {
 		line("配额", fmt.Sprintf("%s CPU / %s 内存 / %s 临时存储 / %s 持久存储", formatCPU(e.Quota.CPUMillicores), formatBytes(e.Quota.MemoryBytes), formatBytes(e.Quota.EphemeralStorageBytes), formatBytes(e.Quota.StorageBytes)))
@@ -361,8 +299,8 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 		line("诊断", strings.Join(parts, "，"))
 	}
 	if c := e.Can; c != nil {
-		line("能力", fmt.Sprintf("查看资源=%s，日志=%s，管理资源=%s，管理 Namespace=%s，重试=%s，删除=%s",
-			yesNo(c.ReadResources), yesNo(c.ReadLogs), yesNo(c.ManageResources), yesNo(c.AdminNamespace), yesNo(c.Retry), yesNo(c.Delete)))
+		line("能力", fmt.Sprintf("查看资源=%s，日志=%s，管理资源=%s，管理 Namespace=%s，重试=%s，删除=%s，切换规格=%s",
+			yesNo(c.ReadResources), yesNo(c.ReadLogs), yesNo(c.ManageResources), yesNo(c.AdminNamespace), yesNo(c.Retry), yesNo(c.Delete), yesNo(c.ChangeSpec)))
 	}
 	return w.Flush()
 }
@@ -891,4 +829,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 	addJSONFlag(envDelete)
 	env.AddCommand(envDelete)
 	addDomainCommands(env, defaultBase)
+	addEnvSpecCommands(env, defaultBase)
+	addEnvObserveCommands(env, defaultBase)
+	addEnvWorkloadCommands(env, defaultBase)
 }
