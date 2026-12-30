@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +88,10 @@ func TestProjectAndEnvCommands(t *testing.T) {
 		{[]string{"project", "create", "proj1", "--workspace", "wk1"}, "已创建项目 proj1", false, 0},
 		{[]string{"project", "create", "Bad"}, "名称", true, exitUsage},
 		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local"}, "待开通", false, 0},
+		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local", "--spec", "medium"}, "待开通", false, 0},
+		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1", "--cluster", "local", "--spec", "Bad_Name"}, "规格套餐名称", true, exitUsage},
 		{[]string{"environment", "create", "proj1/test", "--workspace", "wk1"}, "自动选址", false, 0},
+		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "存储许可", false, 0},
 		{[]string{"environment", "create", longTarget, "--workspace", "wk1", "--cluster", "local"}, "Namespace", true, exitUsage},
 		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "e-wk1-proj1-test", false, 0},
 		{[]string{"environment", "show", "proj1/test", "--workspace", "wk1"}, "查看资源=是", false, 0},
@@ -237,4 +241,50 @@ func TestEnvDeleteWait(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
+}
+
+func TestEnvCreateSpecSelection(t *testing.T) {
+	cloudTestEnv(t)
+	t.Setenv(envCloudToken, "slc_fixture")
+	var spec atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workspaces":
+			fmt.Fprint(w, `{"items":[{"name":"alice","kind":"personal"}],"next_cursor":null}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces/alice/projects/proj/environments":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode: %v", err)
+			}
+			if _, exists := body["storage_bytes"]; exists {
+				t.Errorf("storage_bytes must not be sent")
+			}
+			if s, ok := body["spec"].(string); ok {
+				spec.Store(s)
+			} else {
+				spec.Store("")
+			}
+			fmt.Fprint(w, `{"name":"dev","cluster":"local","status":"planned"}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	if out, err := runCloud(t, srv.URL, "environment", "create", "proj/dev"); err != nil || !strings.Contains(out, "待开通") {
+		t.Fatalf("default err=%v out=%s", err, out)
+	}
+	if got := spec.Load(); got != "" {
+		t.Fatalf("default spec = %v, want omitted", got)
+	}
+	if out, err := runCloud(t, srv.URL, "environment", "create", "proj/dev", "--spec", "medium"); err != nil || !strings.Contains(out, "待开通") {
+		t.Fatalf("medium err=%v out=%s", err, out)
+	}
+	if got := spec.Load(); got != "medium" {
+		t.Fatalf("spec = %v, want medium", got)
+	}
+	if _, err := runCloud(t, srv.URL, "environment", "create", "proj/dev", "--spec", "Bad_Name"); err == nil || exitCodeOf(err) != exitUsage {
+		t.Fatalf("invalid spec err=%v code=%d", err, exitCodeOf(err))
+	}
 }

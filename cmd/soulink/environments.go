@@ -279,7 +279,7 @@ func printEnvs(cmd *cobra.Command, projects []cloudProject) error {
 	return w.Flush()
 }
 
-func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv) error {
+func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv, capacity []cloudWorkspaceCapacity) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 	line := func(key, value string) { fmt.Fprintf(w, "%s\t%s\n", key, value) }
 	line("环境", project+"/"+e.Name)
@@ -329,6 +329,13 @@ func printEnvDetail(cmd *cobra.Command, space string, project string, e cloudEnv
 	if e.Quota != nil {
 		line("配额", fmt.Sprintf("%s CPU / %s 内存 / %s 临时存储 / %s 持久存储", formatCPU(e.Quota.CPUMillicores), formatBytes(e.Quota.MemoryBytes), formatBytes(e.Quota.EphemeralStorageBytes), formatBytes(e.Quota.StorageBytes)))
 	}
+	for _, c := range capacity {
+		if c.Cluster == "" || c.Cluster != e.Cluster {
+			continue
+		}
+		line("存储许可", fmt.Sprintf("剩余 %s / 上限 %s（空间 %s，集群 %s）", formatBytes(c.Remaining.StorageBytes), formatBytes(c.StorageBytes), space, c.Cluster))
+		break
+	}
 	if e.CreatedAt != nil {
 		line("创建时间", formatCloudTime(*e.CreatedAt))
 	}
@@ -365,10 +372,11 @@ func clusterAccepts(info cloudClusterInfo) bool {
 }
 
 // clusterCovers reports whether remaining capacity on a cluster fits the
-// default small spec (1 core / 1 GiB memory / 2 GiB ephemeral / 5 GiB storage).
+// built-in minimum spec (1 core / 1 GiB memory / 2 GiB ephemeral / 500 MiB
+// persistent storage). Administrators may tune the minimum spec in Cloud.
 func clusterCovers(remaining cloudCapacityAmount) bool {
 	return remaining.CPUMillicores >= 1000 && remaining.MemoryBytes >= 1<<30 &&
-		remaining.EphemeralStorageBytes >= 2<<30 && remaining.StorageBytes >= 5<<30
+		remaining.EphemeralStorageBytes >= 2<<30 && remaining.StorageBytes >= 500<<20
 }
 
 func printClusters(cmd *cobra.Command, overview cloudOverview) error {
@@ -661,7 +669,9 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			if wantJSON(cmd) {
 				return writeRawJSON(cmd, raw)
 			}
-			return printEnvDetail(cmd, space.name, project, out)
+			var overview cloudOverview
+			_, _ = client.request(cmd.Context(), http.MethodGet, projectsPath(space.name), nil, nil, &overview)
+			return printEnvDetail(cmd, space.name, project, out, overview.Capacity)
 		},
 	}
 	workspaceFlag(envShow)
@@ -682,6 +692,11 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 			if cluster != "" && !validCloudName(cluster) {
 				return usagef("目标集群名称不合法")
 			}
+			spec, _ := cmd.Flags().GetString("spec")
+			spec = strings.TrimSpace(spec)
+			if spec != "" && (!validCloudName(spec) || len(spec) > 63) {
+				return usagef("环境规格套餐名称不合法")
+			}
 			client, err := newCloudClient(cmd, defaultBase)
 			if err != nil {
 				return err
@@ -694,6 +709,9 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 				return usagef("组合后的 Namespace 不得超过 63 位")
 			}
 			body := map[string]any{"name": environment}
+			if spec != "" {
+				body["spec"] = spec
+			}
 			autoCluster := cluster == ""
 			if !autoCluster {
 				body["cluster"] = cluster
@@ -714,6 +732,7 @@ func addEnvironmentCommands(root, env *cobra.Command, defaultBase string) {
 	}
 	workspaceFlag(envCreate)
 	envCreate.Flags().String("cluster", "", "目标集群；省略时由平台按优先级、在线状态与空间容量自动选择")
+	envCreate.Flags().String("spec", "", "环境规格套餐名称（含 CPU、内存、临时磁盘与持久存储总量），省略使用最小档套餐")
 	addJSONFlag(envCreate)
 	env.AddCommand(envCreate)
 
