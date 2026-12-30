@@ -1,7 +1,7 @@
 # Soulink CLI v0.5 能力补齐与结构整理设计
 
-状态：已实施（2026-12-31；功能与文档已提交，公开发布 v0.5.0 待指示）。
-范围：`soulink-cli`（模块 `github.com/soulink9/soulink`）。不涉及 Cloud 后端改动（所需接口均已在 Cloud `v0.2.20`～`v0.2.27` 上线）。
+状态：已实施并公开发布（2026-12-31，v0.5.0）。
+范围：`soulink-cli`（模块 `github.com/soulink9/soulink`）。不涉及 Cloud 后端改动（所需服务端接口均已上线）。
 
 ## 1. 背景与结论
 
@@ -301,6 +301,6 @@ medium  -             2 核   2 GiB   4 GiB    10 GiB
 ### 14.3 验证结果
 
 - 自动化：`GOWORK=off go vet ./...`、`make test`（`client`、`cmd/soulink`、`internal/auth`、`internal/config`、`internal/forward` 全部通过）、`make build`、`node --test`（7/7 通过）、`bin/soulink http --help` 与 `bin/soulink tunnel http --help` 正常；`environment --help`/`spec --help`/`logs --help` 列出全部新命令与参数。
-- 真实环境只读核对（现有 jason 会话，`personal/default` 环境）：`whoami`、`spec list`（small/medium/large，最小档标记正确）、`environment list`、`environment show`（`切换规格=是`）、`pods`、`workloads`、`storage`、`events`、`logs --tail 3`、`logs --follow --tail 2`（4 秒后 SIGINT，退出码 `0`）、`pods --json`、`show --json`（含 `can.change_spec`）均符合预期。
+- 真实环境只读核对（现有登录会话，`personal/default` 环境）：`whoami`、`spec list`（small/medium/large，最小档标记正确）、`environment list`、`environment show`（`切换规格=是`）、`pods`、`workloads`、`storage`、`events`、`logs --tail 3`、`logs --follow --tail 2`（4 秒后 SIGINT，退出码 `0`）、`pods --json`、`show --json`（含 `can.change_spec`）均符合预期。
 - 未执行（待真实环境变更窗口验证）：`spec set` 成功与 `quota_below_usage` 实机场景、`restart`/`scale` 实机变更、无权限账号 403 实机提示。已由 httptest 覆盖对应协议与输出。
-- 未执行公开发布：Cloud 无改动；`v0.5.0` 标签推送 `github` 触发 Release/npm 发布待用户确认后按第 10 节执行。
+- 公开发布：Cloud 无改动；`v0.5.0` 标签推送到 `github` 触发 Release 与 npm 发布，结果见发布核对记录。
