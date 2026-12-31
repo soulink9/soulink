@@ -8,7 +8,7 @@ Soulink 命令行客户端（原 Local）：一条命令把本地 Web 服务（�
 支持浏览器 **OIDC 登录**（推荐，固定域名与更高配额，令牌自动续期），也支持**免登录 guest** 临时分享。
 登录后的服务入口与控制台：<https://tunnel.soulink.cam>。
 
-官网：<https://www.soulink.cam>（[English](https://www.soulink.cam/en/)）
+官网：<https://www.soulink.cam>
 
 支持 `soulink tunnel http 3000`，原有 `soulink 3000` 和 `soulink http 3000` 保持兼容。命令名、公开 Go 模块和 npm 安装包名保持不变。
 
