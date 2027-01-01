@@ -159,4 +159,5 @@ func addCloudCommands(root, authCmd *cobra.Command, defaultBase string) {
 	_ = plugin.MarkFlagRequired("environment")
 	authCmd.AddCommand(plugin)
 	addAccountCommands(root, defaultBase)
+	addImageCommands(root, defaultBase)
 }

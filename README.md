@@ -313,6 +313,33 @@ soulink workspace egress grant revoke <许可ID> --yes [--json]
 - 普通域名在平台自动生效模式下提交即生效；泛域名（`*.example.com`，仅单级）与人工审批模式需平台管理员审核。代理仅支持 HTTP/HTTPS 的 80/443 端口，拒绝内网与非公网目标。
 - `--all` 申请全域名许可（不限域名，不能与 `--domains` 同时使用）：仍经由出口代理、仅 80/443、保留 SSRF 防护与审计，但访问任意合法公网域名不再受白名单限制；即使平台为自动生效模式也必须人工审核，每个空间同时只能有 1 条未撤销的全域名许可，可用 `--environment` 限定作用环境。
 
+### 镜像仓库（soulink image）
+
+```bash
+soulink image list [--workspace <空间>] [--all] [--query <关键词>] [--limit N] [--json]
+soulink image search <关键词> [--workspace <空间>] [--all] [--json]
+soulink image show <空间>/<仓库>[:<标签>] [--json]
+soulink image delete <空间>/<仓库>:<标签> 或 <空间>/<仓库>@sha256:<digest> [--yes] [--json]
+
+soulink image credential create [--label <用途>] [--ttl <时长>] [--write-docker-config] [--json]
+soulink image credential list [--json]
+soulink image credential revoke <ID> [--yes] [--json]
+```
+
+- 镜像按空间归属：仓库地址为 `registry.soulink.cam/<空间>/<仓库>:<标签>`；权限跟随空间成员角色，Owner/Manager 可删除，Editor 可推送不可删除，Viewer 只读，非成员不可访问。
+- 推送与拉取使用标准 OCI 客户端（`docker`、`crane`、`buildctl` 等）：
+
+  ```bash
+  soulink image credential create --label dev-laptop --ttl 12h --write-docker-config
+  docker build -t registry.soulink.cam/shop/web:v1 .
+  docker push registry.soulink.cam/shop/web:v1
+  ```
+
+- `credential create` 签发代表本人的镜像凭据（Zot API Key，默认有效期 12 小时，范围 5 分钟–7 天，每个账号最多保留 20 个有效凭据），明文只在生成时显示一次；`--write-docker-config` 会合并写入 `~/.docker/config.json`（保留其他配置）；也可以按提示手动执行 `docker login`。`credential list` 只显示状态与时间，不显示密钥；`credential revoke` 立即吊销。
+- 每个环境的 `default` ServiceAccount 会自动带上本空间的只读拉取密钥 `soulink-registry`，环境内 Pod 无需手工配置 `imagePullSecrets` 即可拉取本空间私有镜像；跨空间拉取会被拒绝。
+- `image delete` 支持两种语义：`:标签` 只删除该标签引用；`@sha256:<digest>` 删除整个清单并连带移除引用它的全部标签，不可恢复。删除后磁盘空间由仓库定期 GC 回收（最长约 25 小时）。
+- 仓库列表默认查看个人空间；`--workspace` 指定空间，`--all` 合并全部可访问空间（按空间分组）；`--query` 关键词过滤。`delete` 与 `revoke` 非交互需 `--yes`，取消确认返回退出码 2。
+
 ### kubeconfig
 
 ```bash
